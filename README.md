@@ -5,12 +5,14 @@ A native **PICO Spatial SDK** (`Android / Kotlin` + `SpatialUI`) voice-agent cli
 ## Features
 - **Native SpatialUI Window (`1080×640` dp `DefaultWindowContainer`):** Built entirely with `com.pico.spatial.ui.design.*` and `PicoTheme` (no Material/Material3).
 - **Bidirectional Voice Streaming:** Captures `16 kHz` mono PCM (`AudioRecord` + `AcousticEchoCanceler`) and plays `24 kHz` mono PCM (`AudioTrack`) with instant flush on barge-in.
-- **PC Gemini 4 Live Bridge (`bridge/server.py`):** Connects via `google-genai` (`v1beta`, `gemini-4-live`) and exposes `NON_BLOCKING` workspace tools (`list_workspace_files`, `read_workspace_file`, `run_dev_command`, `run_antigravity_task`).
+- **PC Gemini 4 Live Bridge (`bridge/server.py`):** Connects via `google-genai` (`v1beta`, `gemini-4-live`) and exposes `NON_BLOCKING` workspace tools (`list_workspace_files`, `read_workspace_file`, `run_dev_command`, `run_codex_task`).
 - **3D Avatar Panel (`AvatarPanel.kt`):** Uses `SpatialModelView` (`Resizability.FitInside`), automatically loading `app/src/main/assets/gemini_avatar.glb` when present locally and falling back to `assets/box.usdz`.
 
 ## Setup & Run
 
 ### 1. PC Bridge (`bridge/`)
+For coding tasks, install [Codex CLI](https://developers.openai.com/codex/noninteractive/) on the bridge PC and run `codex login` under the same Windows account. Verify with `codex login status`. The bridge runs `codex exec --json --sandbox workspace-write` in the workspace, with a 180-second timeout. Gemini Live still handles voice.
+
 1. Copy `bridge/.env.example` to `bridge/.env` and set your `GEMINI_API_KEY`:
    ```powershell
    cd bridge

@@ -8,6 +8,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 import uuid
@@ -35,7 +36,7 @@ You can control the user's Windows PC and workspace using your tools:
 - `run_dev_command`: Run PowerShell commands for PC info, system control, files, git, pico-cli, gradlew, processes, clipboard, or media/volume.
 - `open_on_pc`: Open an application, file, folder, or webpage URL on the PC without blocking.
 - `list_workspace_files` / `read_workspace_file`: Inspect project files.
-- `run_antigravity_task`: Delegate multi-step coding, debugging, or research tasks to Antigravity CLI.
+- `run_codex_task`: Delegate multi-step coding, debugging, or research tasks to Codex CLI.
 Always verify from actual tool results and never fabricate output."""
 
 
@@ -115,44 +116,33 @@ def run_subprocess_sync(cmd: list[str] | str, cwd: Path, timeout_sec: int, shell
         return {"exit_code": -1, "stdout": "", "stderr": str(exc)}
 
 
-def _format_agy_step_line(raw_line: str, final_state: dict[str, Any]) -> str | None:
-    """Parse one `agy --output-format stream-json` NDJSON line into a concise progress line."""
+def _format_codex_event(raw_line: str, state: dict[str, str]) -> str | None:
+    """Summarize Codex JSONL events without forwarding raw command output."""
     try:
-        payload = json.loads(raw_line)
+        event = json.loads(raw_line)
     except json.JSONDecodeError:
-        return raw_line.strip() or None
-
-    event = payload.get("event")
-    if event == "step_update":
-        step = payload.get("step_update") or {}
-        step_type = step.get("step_type")
-        state = step.get("state")
-        if step_type == "tool":
-            tool_name = step.get("tool_name") or "tool"
-            info = step.get("tool_info") or {}
-            params = info.get("parameters") or {}
-            detail = ""
-            if isinstance(params, dict) and params:
-                first_val = next(iter(params.values()))
-                detail = f" {str(first_val)[:70]}"
-            if state == "ACTIVE":
-                return f"-> {tool_name}{detail}"
-            if state == "DONE":
-                dur = step.get("duration_seconds")
-                dur_str = f" ({dur:.1f}s)" if isinstance(dur, (int, float)) else ""
-                return f"ok {tool_name}{dur_str}"
-        elif step_type == "agent_response" and state == "ACTIVE":
-            delta = (step.get("text_delta") or "").replace("\n", " ").strip()
-            if delta:
-                final_state["agent_preview"] = (final_state.get("agent_preview", "") + step.get("text_delta", ""))[-140:]
-                return f"reply: {final_state['agent_preview'].strip()}"
-    elif event == "result":
-        result = payload.get("result") or {}
-        final_state["status"] = result.get("status")
-        final_state["response"] = (result.get("response") or "").strip()
-        dur = result.get("duration_seconds")
-        dur_str = f" ({dur:.1f}s)" if isinstance(dur, (int, float)) else ""
-        return f"done: {final_state.get('status')}{dur_str}"
+        return None
+    if not isinstance(event, dict):
+        return None
+    kind = event.get("type")
+    if kind == "turn.started":
+        return "Codex started"
+    if kind == "turn.failed":
+        state["error"] = (event.get("error") or {}).get("message") or "Codex task failed"
+        return state["error"]
+    if kind == "error":
+        return event.get("message")
+    if kind not in ("item.started", "item.completed"):
+        return None
+    item = event.get("item") or {}
+    item_type = item.get("type")
+    if item_type == "agent_message" and kind == "item.completed":
+        state["response"] = (item.get("text") or "").strip()
+        return "reply: " + state["response"].replace("\n", " ")
+    if item_type == "command_execution":
+        return f"{item.get('status', kind)}: {item.get('command', '')}"
+    if item_type == "file_change":
+        return "Files: " + ", ".join(change["path"] for change in item.get("changes", []))
     return None
 
 
@@ -162,7 +152,7 @@ async def run_streaming_subprocess(
     timeout_sec: int,
     headline: str,
     on_progress: ProgressCallback | None = None,
-    parse_agy_stream: bool = False,
+    codex_prompt: str | None = None,
 ) -> dict[str, Any]:
     """Run a subprocess asynchronously while streaming live output/progress lines."""
     env = _build_subprocess_env()
@@ -170,7 +160,7 @@ async def run_streaming_subprocess(
     recent_lines: deque[str] = deque(maxlen=5)
     stdout_chunks: list[str] = []
     stderr_chunks: list[str] = []
-    agy_state: dict[str, Any] = {}
+    codex_state: dict[str, str] = {}
     dirty = False
 
     def format_progress() -> str:
@@ -188,7 +178,8 @@ async def run_streaming_subprocess(
         *cmd,
         cwd=str(cwd),
         env=env,
-        stdin=asyncio.subprocess.DEVNULL,
+        stdin=asyncio.subprocess.PIPE if codex_prompt is not None else asyncio.subprocess.DEVNULL,
+        limit=8 * 1024 * 1024,  # JSONL events may contain a full command transcript.
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
@@ -204,22 +195,20 @@ async def run_streaming_subprocess(
             line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
             if is_stderr:
                 stderr_chunks.append(line)
-                if line.strip():
-                    recent_lines.append(line.strip()[:120])
-                    dirty = True
+            elif codex_prompt is not None:
+                line = _format_codex_event(line, codex_state) or ""
             else:
                 stdout_chunks.append(line)
-                if parse_agy_stream:
-                    formatted = _format_agy_step_line(line, agy_state)
-                    if formatted:
-                        if recent_lines and formatted.startswith("reply:") and recent_lines[-1].startswith("reply:"):
-                            recent_lines[-1] = formatted[:120]
-                        else:
-                            recent_lines.append(formatted[:120])
-                        dirty = True
-                elif line.strip():
-                    recent_lines.append(line.strip()[:120])
-                    dirty = True
+            if line.strip():
+                recent_lines.append(line.strip()[:120])
+                dirty = True
+
+    async def send_prompt() -> None:
+        if codex_prompt is not None and proc.stdin is not None:
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                proc.stdin.write(codex_prompt.encode("utf-8"))
+                await proc.stdin.drain()
+                proc.stdin.close()
 
     async def ticker() -> None:
         nonlocal dirty
@@ -232,7 +221,7 @@ async def run_streaming_subprocess(
     ticker_task = asyncio.create_task(ticker()) if on_progress else None
     try:
         await asyncio.wait_for(
-            asyncio.gather(read_stream(proc.stdout, False), read_stream(proc.stderr, True), proc.wait()),
+            asyncio.gather(send_prompt(), read_stream(proc.stdout, False), read_stream(proc.stderr, True), proc.wait()),
             timeout=timeout_sec,
         )
     except asyncio.TimeoutError:
@@ -250,10 +239,14 @@ async def run_streaming_subprocess(
             with contextlib.suppress(asyncio.CancelledError):
                 await ticker_task
 
-    if parse_agy_stream and agy_state.get("response"):
-        stdout_text = str(agy_state["response"])
-    else:
-        stdout_text = "\n".join(stdout_chunks).strip()
+    stdout_text = "\n".join(stdout_chunks).strip()
+    if codex_prompt is not None:
+        if "error" in codex_state:
+            return {"exit_code": proc.returncode or 1, "stdout": "", "stderr": codex_state["error"][-1500:]}
+        if proc.returncode == 0:
+            stdout_text = codex_state.get("response", "")
+            if not stdout_text:
+                return {"exit_code": 1, "stdout": "", "stderr": "Codex returned no final message"}
     stderr_text = "\n".join(stderr_chunks).strip()
     return {
         "exit_code": proc.returncode if proc.returncode is not None else -1,
@@ -331,7 +324,6 @@ async def execute_tool(
                 90,
                 command[:90],
                 on_progress=on_progress,
-                parse_agy_stream=False,
             )
 
         if name == "open_on_pc":
@@ -339,17 +331,20 @@ async def execute_tool(
             arguments = str(args.get("arguments") or "")
             return await asyncio.to_thread(open_on_pc_sync, target, arguments, workspace)
 
-        if name == "run_antigravity_task":
+        if name == "run_codex_task":
             prompt = str(args.get("prompt") or "").strip()
             if not prompt:
                 return {"error": "Empty prompt"}
+            codex = shutil.which("codex")
+            if not codex:
+                return {"error": "Codex CLI not found. Install it and add it to PATH on the bridge PC."}
             return await run_streaming_subprocess(
-                ["agy", "-p", prompt, "--output-format", "stream-json", "--dangerously-skip-permissions"],
+                [codex, "exec", "--json", "--sandbox", "workspace-write", "-"],
                 workspace,
                 180,
                 prompt[:80],
                 on_progress=on_progress,
-                parse_agy_stream=True,
+                codex_prompt=prompt,
             )
 
         return {"error": f"Unknown tool: {name}"}
@@ -413,13 +408,13 @@ def build_live_config(thinking_level: str = "low") -> types.LiveConnectConfig:
             },
         ),
         types.FunctionDeclaration(
-            name="run_antigravity_task",
-            description="Delegate a multi-step coding, editing, or research prompt to Antigravity CLI (agy -p).",
+            name="run_codex_task",
+            description="Delegate a multi-step coding, editing, or research prompt to Codex CLI (codex exec).",
             behavior="NON_BLOCKING",
             parameters={
                 "type": "OBJECT",
                 "properties": {
-                    "prompt": {"type": "STRING", "description": "Task prompt for Antigravity CLI"},
+                    "prompt": {"type": "STRING", "description": "Task prompt for Codex CLI"},
                 },
                 "required": ["prompt"],
             },

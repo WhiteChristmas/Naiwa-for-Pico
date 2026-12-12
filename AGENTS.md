@@ -14,7 +14,7 @@
 - [VoiceModels.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/domain/model/VoiceModels.kt) — domain models (`ConnectionPhase`, `SpeakerRole`, `TranscriptMessage`, `ToolActivity`, `VoiceBridgeEvent`).
 - [VoiceAgentRepository.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/data/repository/VoiceAgentRepository.kt) & [BridgeVoiceRepository.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/data/repository/BridgeVoiceRepository.kt) — OkHttp WebSocket bridge client.
 - `ui/voice/` — [VoiceScreen.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/ui/voice/VoiceScreen.kt), [VoiceViewModel.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/ui/voice/VoiceViewModel.kt), [VoiceUiState.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/ui/voice/VoiceUiState.kt), and stateless SpatialUI components under `ui/voice/components/` (including [AvatarPanel.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/ui/voice/components/AvatarPanel.kt), which auto-loads `assets/gemini_avatar.glb` when present and falls back to `assets/box.usdz`).
-- [bridge/server.py](bridge/server.py) — Python `google-genai` (`v1beta`, `gemini-4-live`, `NON_BLOCKING` tools) WebSocket bridge server exposing workspace file/command/Antigravity CLI tools.
+- [bridge/server.py](bridge/server.py) — Python `google-genai` (`v1beta`, `gemini-4-live`, `NON_BLOCKING` tools) WebSocket bridge server exposing workspace file/command/Codex CLI tools.
 
 ## Mandatory UI Rule (SpatialUI Only)
 - **All 2D UI must be built with SpatialUI** (`com.pico.spatial.ui.design.*`) wrapped in `PicoTheme { ... }`.
