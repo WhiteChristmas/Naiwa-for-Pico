@@ -1,0 +1,150 @@
+package com.example.picospatialdemo.pa7f3c912.ui.voice
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.picospatialdemo.pa7f3c912.domain.model.ConnectionPhase
+import com.example.picospatialdemo.pa7f3c912.ui.voice.components.ConnectionBar
+import com.example.picospatialdemo.pa7f3c912.ui.voice.components.ControlBar
+import com.example.picospatialdemo.pa7f3c912.ui.voice.components.Glyph
+import com.example.picospatialdemo.pa7f3c912.ui.voice.components.TranscriptPanel
+import com.example.picospatialdemo.pa7f3c912.ui.voice.components.VoiceIcon
+import com.example.picospatialdemo.pa7f3c912.ui.voice.components.WorkspaceBar
+import com.pico.spatial.ui.design.PicoTheme
+import com.pico.spatial.ui.design.Text
+
+@Composable
+fun VoicePanelScreen(
+    viewModel: VoiceViewModel,
+    modifier: Modifier = Modifier,
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val preferences = remember(context) { context.getSharedPreferences("voice", Context.MODE_PRIVATE) }
+    var showTasks by rememberSaveable { mutableStateOf(false) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        viewModel.onEvent(Event.MicPermissionUpdated(it))
+    }
+
+    LaunchedEffect(Unit) {
+        preferences.getString("address", null)?.let { viewModel.onEvent(Event.ServerAddressChanged(it)) }
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        viewModel.onEvent(Event.MicPermissionUpdated(granted))
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        viewModel.onEvent(Event.PanelVisibilityChanged(true))
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_DESTROY) {
+                viewModel.onEvent(Event.PanelVisibilityChanged(false))
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.onEvent(Event.PanelVisibilityChanged(false))
+        }
+    }
+
+    val dispatch: (Event) -> Unit = { event ->
+        if (event is Event.ServerAddressChanged) {
+            preferences.edit().putString("address", event.value).apply()
+        }
+        viewModel.onEvent(event)
+    }
+
+    val colors = PicoTheme.colorScheme
+    val connected = state.phase == ConnectionPhase.CONNECTED
+    val status = when (state.phase) {
+        ConnectionPhase.CONNECTED -> when {
+            !state.audioInput -> "文字模式"
+            state.isMuted -> "已静音"
+            state.localAgent -> "本地助手"
+            else -> "实时语音"
+        }
+        ConnectionPhase.CONNECTING -> "连接电脑中"
+        ConnectionPhase.VOICE_CONNECTING -> "电脑已连接"
+        ConnectionPhase.VOICE_ERROR -> "语音不可用"
+        ConnectionPhase.DISCONNECTED -> "未连接"
+        ConnectionPhase.ERROR -> "连接失败"
+    }
+    val statusColor = when {
+        state.phase == ConnectionPhase.ERROR -> colors.error
+        state.phase == ConnectionPhase.CONNECTING || (connected && state.isMuted) -> colors.alert
+        state.pcConnected -> colors.interaction
+        else -> colors.labelSecondary
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            VoiceIcon(Glyph.Wave, tint = colors.interaction, size = 20.dp)
+            Text("奶蛙控制台", style = PicoTheme.typography.titleMedium)
+            Box(Modifier.size(8.dp).background(statusColor, CircleShape))
+            Text(status, style = PicoTheme.typography.labelMedium, color = colors.labelPrimary)
+            Text(
+                text = state.serverAddress,
+                style = PicoTheme.typography.bodySmall,
+                color = colors.labelSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            ConnectionBar(
+                state = state,
+                onEvent = dispatch,
+                onRequestMicPermission = { permissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+            )
+        }
+        WorkspaceBar(state, showTasks, { showTasks = it }, dispatch)
+        TranscriptPanel(state, showTasks, dispatch, Modifier.weight(1f))
+        ControlBar(state) { event ->
+            if (event == Event.SendTextClicked && state.phase == ConnectionPhase.CONNECTED) {
+                showTasks = false
+            }
+            dispatch(event)
+        }
+    }
+}

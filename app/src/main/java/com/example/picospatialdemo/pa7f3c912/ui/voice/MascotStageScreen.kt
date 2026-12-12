@@ -1,0 +1,95 @@
+package com.example.picospatialdemo.pa7f3c912.ui.voice
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.picospatialdemo.pa7f3c912.PANEL_WINDOW_ID
+import com.example.picospatialdemo.pa7f3c912.PANEL_WINDOW_TAG
+import com.example.picospatialdemo.pa7f3c912.ui.voice.components.MascotStage
+import com.pico.spatial.ui.platform.containers.LocalSpatialNavigator
+
+@Composable
+fun MascotStageScreen(
+    viewModel: VoiceViewModel,
+    modifier: Modifier = Modifier,
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val navigator = LocalSpatialNavigator.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val preferences = remember(context) { context.getSharedPreferences("voice", Context.MODE_PRIVATE) }
+    var listenAfterPermission by remember { mutableStateOf(false) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        viewModel.onEvent(Event.MicPermissionUpdated(granted))
+        if (granted && listenAfterPermission) {
+            listenAfterPermission = false
+            viewModel.onEvent(Event.StartListeningClicked)
+        } else {
+            listenAfterPermission = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        preferences.getString("address", null)?.let { viewModel.onEvent(Event.ServerAddressChanged(it)) }
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        viewModel.onEvent(Event.MicPermissionUpdated(granted))
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_DESTROY) {
+                viewModel.onEvent(Event.DisconnectClicked)
+                viewModel.onEvent(Event.PanelVisibilityChanged(false))
+                navigator.closeWindowContainer(PANEL_WINDOW_ID, PANEL_WINDOW_TAG)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    MascotStage(
+        state = state,
+        modifier = modifier,
+        onStartListening = {
+            if (!state.hasMicPermission) {
+                listenAfterPermission = true
+                permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            } else {
+                viewModel.onEvent(Event.StartListeningClicked)
+            }
+        },
+        onTogglePanel = {
+            if (state.isPanelOpen) {
+                navigator.closeWindowContainer(PANEL_WINDOW_ID, PANEL_WINDOW_TAG)
+                viewModel.onEvent(Event.PanelVisibilityChanged(false))
+            } else {
+                navigator.openWindowContainer(PANEL_WINDOW_ID, PANEL_WINDOW_TAG)
+                viewModel.onEvent(Event.PanelVisibilityChanged(true))
+            }
+        },
+        onExitApp = {
+            viewModel.onEvent(Event.DisconnectClicked)
+            viewModel.onEvent(Event.PanelVisibilityChanged(false))
+            navigator.closeWindowContainer(PANEL_WINDOW_ID, PANEL_WINDOW_TAG)
+            navigator.closeWindowContainer()
+        },
+    )
+}

@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.pico.spatial.ui.design.Icon
 import com.pico.spatial.ui.design.PicoTheme
@@ -27,6 +28,8 @@ internal enum class Glyph(val path: String) {
     Code("M7 7l-5 5 5 5 M17 7l5 5 -5 5 M14 4l-4 16"),
     Tasks("M3 6l2 2 4 -5 M12 6h9 M3 16l2 2 4 -5 M12 16h9"),
     Insert("M19 5L5 19 M5 8v11h11"),
+    Panel("M3 5q0 -2 2 -2h14q2 0 2 2v14q0 2 -2 2H5q-2 0 -2 -2Z M14 3v18"),
+    Power("M12 3v8 M18.36 6.64a9 9 0 1 1 -12.73 0"),
 }
 
 @Composable
@@ -34,6 +37,7 @@ internal fun VoiceIcon(
     glyph: Glyph,
     description: String? = null,
     tint: Color? = null,
+    size: Dp = 24.dp,
 ) {
     val stroke = PicoTheme.colorScheme.labelPrimary
     val vector = remember(glyph, stroke) {
@@ -49,8 +53,8 @@ internal fun VoiceIcon(
     }
     val painter = rememberVectorPainter(vector)
     if (tint == null) {
-        Icon(painter, description, modifier = Modifier.size(24.dp))
+        Icon(painter, description, modifier = Modifier.size(size))
     } else {
-        Icon(painter, description, modifier = Modifier.size(24.dp), tint = tint)
+        Icon(painter, description, modifier = Modifier.size(size), tint = tint)
     }
 }

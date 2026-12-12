@@ -1,9 +1,9 @@
-# PicoSpatialExplorer
+# Naiwa for Pico
 
 A native **PICO Spatial SDK** (`Android / Kotlin` + `SpatialUI`) voice-agent client for **PICO Space Pro**, paired with a PC-side **Gemini 4 Live** WebSocket bridge (`bridge/`) for hands-free voice interaction with your local development workspace.
 
 ## Features
-- **Native SpatialUI Window (`1080×640` dp `DefaultWindowContainer`):** Built entirely with `com.pico.spatial.ui.design.*` and `PicoTheme` (no Material/Material3).
+- **Floating 3D Mascot + Separate Console Window:** `DefaultWindowContainer` runs as a transparent `Volumetric` mascot stage (`540×680×400` dp, `materialbackground=0`) with floating head speech subtitles and a 3-button foot dock (`开始听指令` / `打开面板` / `退出`), while `NaiwaPanelWindow` (`760×620` dp `Planar`) opens separately on demand. Built entirely with `com.pico.spatial.ui.design.*` and `PicoTheme` (no Material/Material3).
 - **Bidirectional Voice Streaming:** Captures `16 kHz` mono PCM (`AudioRecord` + `AcousticEchoCanceler`) and plays `24 kHz` mono PCM (`AudioTrack`) with instant flush on barge-in.
 - **PC Gemini 4 Live Bridge (`bridge/server.py`):** Connects via `google-genai` (`v1beta`, `gemini-4-live`) and exposes `NON_BLOCKING` workspace tools (`list_workspace_files`, `read_workspace_file`, `run_dev_command`, `run_codex_task`).
 - **3D Avatar Panel (`AvatarPanel.kt`):** Uses `SpatialModelView` (`Resizability.FitInside`), showing 奶蛙 with a gentle idle animation and optional tap-to-laugh sound.

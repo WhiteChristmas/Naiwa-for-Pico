@@ -1,19 +1,19 @@
-# PicoSpatialExplorer — Project Guidance
+# Naiwa for Pico — Project Guidance
 
 ## Overview
-`PicoSpatialExplorer` is a native PICO Spatial SDK (Android / Kotlin) voice-agent client paired with a PC-side Gemini 4 Live WebSocket bridge (`bridge/`), enabling hands-free voice control from a PICO Space Pro headset to the local Windows development workspace.
+`Naiwa for Pico` is a native PICO Spatial SDK (Android / Kotlin) voice-agent client paired with a PC-side Gemini 4 Live WebSocket bridge (`bridge/`), enabling hands-free voice control from a PICO Space Pro headset to the local Windows development workspace.
 
 - **Application ID / Package:** `com.example.picospatialdemo.pa7f3c912` *(temporary demo identity; change only intentionally, as changing `applicationId` alters app identity and local data continuity)*
 - **PICO Spatial SDK BOM:** `com.pico.spatial:bom:6.3.4` (`compileSdk = 35`, `minSdk = 35`, `targetSdk = 35`, ABI `arm64-v8a`)
-- **Container Shape:** `planar` (`DefaultWindowContainer`, `1080x640` dp)
+- **Container Shape:** `volumetric` transparent mascot (`DefaultWindowContainer`, `540x680x400` dp, `materialbackground=0`) + separate `planar` console (`NaiwaPanelWindow`, `760x620` dp)
 
 ## Architecture
-- [Main.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/Main.kt) — thin `mainApp(scope)` entry wrapping `VoiceScreen()` inside `DefaultWindowContainer` and `PicoTheme`.
-- [SpatialApplication.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/platform/SpatialApplication.kt) & [LaunchActivity.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/platform/LaunchActivity.kt) — Spatial SDK entry points.
+- [Main.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/Main.kt) — thin `mainApp(scope)` entry declaring `DefaultWindowContainer` (`MascotStageScreen`) and `WindowContainer("NaiwaPanelWindow")` (`VoicePanelScreen`).
+- [SpatialApplication.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/platform/SpatialApplication.kt) & [LaunchActivity.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/platform/LaunchActivity.kt) — Spatial SDK entry points; `SpatialApplication` holds the shared `VoiceViewModel` across both windows.
 - [VoiceAudioEngine.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/platform/VoiceAudioEngine.kt) — captures 16 kHz mono PCM (`AudioRecord` + `AcousticEchoCanceler`) and plays 24 kHz mono PCM (`AudioTrack`) with instant flush on barge-in.
 - [VoiceModels.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/domain/model/VoiceModels.kt) — domain models (`ConnectionPhase`, `SpeakerRole`, `TranscriptMessage`, `ToolActivity`, `VoiceBridgeEvent`).
 - [VoiceAgentRepository.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/data/repository/VoiceAgentRepository.kt) & [BridgeVoiceRepository.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/data/repository/BridgeVoiceRepository.kt) — OkHttp WebSocket bridge client.
-- `ui/voice/` — [VoiceScreen.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/ui/voice/VoiceScreen.kt), [VoiceViewModel.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/ui/voice/VoiceViewModel.kt), [VoiceUiState.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/ui/voice/VoiceUiState.kt), and stateless SpatialUI components under `ui/voice/components/` (including [AvatarPanel.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/ui/voice/components/AvatarPanel.kt), which prefers local `assets/naiwa-refined.glb`, falls back to `assets/naiwa.glb`, and supports optional `assets/nailong-laugh.mp3`).
+- `ui/voice/` — [MascotStageScreen.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/ui/voice/MascotStageScreen.kt), [VoicePanelScreen.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/ui/voice/VoicePanelScreen.kt), [VoiceViewModel.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/ui/voice/VoiceViewModel.kt), [VoiceUiState.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/ui/voice/VoiceUiState.kt), and stateless SpatialUI components under `ui/voice/components/` (including [AvatarPanel.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/ui/voice/components/AvatarPanel.kt), which renders floating head subtitles, 3D `SpatialModelView` preferring `assets/naiwa-refined.glb` with `assets/naiwa.glb` fallback and optional `assets/nailong-laugh.mp3`, and the 3-button foot dock).
 - [bridge/server.py](bridge/server.py) — Python `google-genai` (`v1beta`, `gemini-4-live`, `NON_BLOCKING` tools) WebSocket bridge server exposing workspace file/command/Codex CLI tools.
 
 ## Mandatory UI Rule (SpatialUI Only)

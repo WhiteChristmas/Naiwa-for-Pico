@@ -18,6 +18,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -161,6 +162,52 @@ class VoiceViewModelTest {
         assertEquals(1, tools.size)
         assertEquals("done", tools.first().status)
         assertEquals("[5s] exit=0", tools.first().summary)
+    }
+
+    @Test
+    fun startListeningConnectsUnmutedAndTogglesMuteWhenConnected() = runTest {
+        viewModel.onEvent(Event.MicPermissionUpdated(true))
+        viewModel.onEvent(Event.ToggleMuteClicked)
+        assertTrue(viewModel.uiState.value.isMuted)
+
+        viewModel.onEvent(Event.StartListeningClicked)
+        assertEquals(1, fakeRepo.connections)
+        assertFalse(viewModel.uiState.value.isMuted)
+        assertEquals(false, fakeRepo.lastMuted)
+
+        fakeRepo.emit(VoiceBridgeEvent.Status(ConnectionPhase.CONNECTED, "ready"))
+        advanceUntilIdle()
+        viewModel.onEvent(Event.StartListeningClicked)
+        assertTrue(viewModel.uiState.value.isMuted)
+        assertEquals(true, fakeRepo.lastMuted)
+    }
+
+    @Test
+    fun liveSubtitleFollowsLatestAgentSpeechAndClearsOnUserTurnOrClear() = runTest {
+        fakeRepo.emit(VoiceBridgeEvent.Transcript(SpeakerRole.AGENT, "你好"))
+        fakeRepo.emit(VoiceBridgeEvent.Transcript(SpeakerRole.AGENT, "，我是奶蛙"))
+        advanceUntilIdle()
+        assertEquals("你好，我是奶蛙", viewModel.uiState.value.liveSubtitle)
+
+        fakeRepo.emit(VoiceBridgeEvent.Transcript(SpeakerRole.USER, "看看代码"))
+        advanceUntilIdle()
+        assertEquals("", viewModel.uiState.value.liveSubtitle)
+
+        fakeRepo.emit(VoiceBridgeEvent.Transcript(SpeakerRole.AGENT, "好的"))
+        advanceUntilIdle()
+        assertEquals("好的", viewModel.uiState.value.liveSubtitle)
+
+        viewModel.onEvent(Event.ClearFeedClicked)
+        assertEquals("", viewModel.uiState.value.liveSubtitle)
+    }
+
+    @Test
+    fun panelVisibilityEventTracksPanelOpenState() = runTest {
+        assertFalse(viewModel.uiState.value.isPanelOpen)
+        viewModel.onEvent(Event.PanelVisibilityChanged(true))
+        assertTrue(viewModel.uiState.value.isPanelOpen)
+        viewModel.onEvent(Event.PanelVisibilityChanged(false))
+        assertFalse(viewModel.uiState.value.isPanelOpen)
     }
 }
 

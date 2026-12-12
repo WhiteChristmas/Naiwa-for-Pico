@@ -27,6 +27,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "PicoSpatialExplorer"
+rootProject.name = "Naiwa for Pico"
 
 include(":app")

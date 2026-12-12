@@ -23,28 +23,37 @@ import com.pico.spatial.ui.design.*
 import com.pico.spatial.ui.design.windows.AlertDialog
 
 @Composable
-fun ConnectionBar(state: VoiceUiState, onEvent: (Event) -> Unit, onRequestMicPermission: () -> Unit) {
+fun ConnectionBar(
+    state: VoiceUiState,
+    onEvent: (Event) -> Unit,
+    onRequestMicPermission: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val connected = state.phase == ConnectionPhase.CONNECTED
     val connecting = state.phase == ConnectionPhase.CONNECTING || state.phase == ConnectionPhase.VOICE_CONNECTING
     val retryVoice = state.phase == ConnectionPhase.VOICE_ERROR
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         if (retryVoice) {
-            Button(onClick = { onEvent(Event.RetryVoiceClicked) }, modifier = Modifier.weight(1f)) {
+            Button(onClick = { onEvent(Event.RetryVoiceClicked) }, size = ButtonDefaults.Small) {
                 Text("重试语音")
             }
         } else if (connected && state.audioInput) {
             ToggleButton(
                 checked = state.isMuted,
                 onCheckedChange = { onEvent(Event.ToggleMuteClicked) },
-                modifier = Modifier.weight(1f),
+                size = ToggleButtonDefaults.Small,
             ) {
-                VoiceIcon(if (state.isMuted) Glyph.Muted else Glyph.Mic)
-                Spacer(Modifier.width(8.dp))
+                VoiceIcon(if (state.isMuted) Glyph.Muted else Glyph.Mic, size = 18.dp)
+                Spacer(Modifier.width(6.dp))
                 Text(if (state.isMuted) "取消静音" else "静音")
             }
         }
         Button(
-            modifier = Modifier.weight(1f),
+            size = ButtonDefaults.Small,
             onClick = {
                 when {
                     connected || connecting || retryVoice -> onEvent(Event.DisconnectClicked)
@@ -53,13 +62,13 @@ fun ConnectionBar(state: VoiceUiState, onEvent: (Event) -> Unit, onRequestMicPer
                 }
             },
             leadingIcon = if (connected || retryVoice) null else {
-                { VoiceIcon(if (state.hasMicPermission) Glyph.Monitor else Glyph.Mic) }
+                { VoiceIcon(if (state.hasMicPermission) Glyph.Monitor else Glyph.Mic, size = 18.dp) }
             },
         ) {
             Text(when {
                 connected || retryVoice -> "断开"
                 connecting -> "取消连接"
-                !state.hasMicPermission -> "允许使用麦克风"
+                !state.hasMicPermission -> "允许麦克风"
                 state.phase == ConnectionPhase.ERROR -> "重新连接"
                 else -> "连接电脑"
             })

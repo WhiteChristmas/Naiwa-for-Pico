@@ -16,6 +16,8 @@ data class VoiceUiState(
     val isMuted: Boolean = false,
     val hasMicPermission: Boolean = false,
     val draftText: String = "",
+    val liveSubtitle: String = "",
+    val isPanelOpen: Boolean = false,
     val transcripts: List<TranscriptMessage> = emptyList(),
     val toolActivities: List<ToolActivity> = emptyList(),
 ) {
@@ -35,11 +37,15 @@ sealed interface Event {
 
     data object ConnectClicked : Event
 
+    data object StartListeningClicked : Event
+
     data object RetryVoiceClicked : Event
 
     data object DisconnectClicked : Event
 
     data object ToggleMuteClicked : Event
+
+    data class PanelVisibilityChanged(val open: Boolean) : Event
 
     data class DraftTextChanged(val value: String) : Event
 

@@ -50,21 +50,34 @@ class VoiceViewModel(
                 _uiState.update { it.copy(hasMicPermission = event.granted) }
             }
 
-            Event.ConnectClicked -> {
+            Event.ConnectClicked -> connectWithMicCheck(unmute = false)
+
+            Event.StartListeningClicked -> {
                 val state = _uiState.value
-                if (!state.hasMicPermission) {
-                    _uiState.update {
-                        it.copy(
-                            phase = ConnectionPhase.ERROR,
-                            statusDetail = "请先允许奶蛙使用麦克风。",
-                        )
+                when (state.phase) {
+                    ConnectionPhase.DISCONNECTED, ConnectionPhase.ERROR -> connectWithMicCheck(unmute = true)
+                    ConnectionPhase.VOICE_ERROR -> {
+                        _uiState.update {
+                            it.copy(
+                                phase = ConnectionPhase.VOICE_CONNECTING,
+                                statusDetail = "正在重连语音服务",
+                                isMuted = false,
+                            )
+                        }
+                        repository.setMuted(false)
+                        repository.retryVoice()
                     }
-                    return
+                    ConnectionPhase.CONNECTED -> {
+                        val nextMuted = !state.isMuted
+                        _uiState.update { it.copy(isMuted = nextMuted) }
+                        repository.setMuted(nextMuted)
+                    }
+                    ConnectionPhase.CONNECTING, ConnectionPhase.VOICE_CONNECTING -> {
+                        connectionRequested = false
+                        reconnect?.cancel()
+                        repository.disconnect()
+                    }
                 }
-                reconnect?.cancel()
-                connectionRequested = true
-                attempts = 0
-                repository.connect(state.serverAddress)
             }
 
             Event.RetryVoiceClicked -> {
@@ -86,6 +99,10 @@ class VoiceViewModel(
                 repository.setMuted(nextMuted)
             }
 
+            is Event.PanelVisibilityChanged -> {
+                _uiState.update { it.copy(isPanelOpen = event.open) }
+            }
+
             is Event.DraftTextChanged -> {
                 _uiState.update { it.copy(draftText = event.value) }
             }
@@ -99,9 +116,32 @@ class VoiceViewModel(
             }
 
             Event.ClearFeedClicked -> {
-                _uiState.update { it.copy(transcripts = emptyList(), toolActivities = emptyList()) }
+                _uiState.update {
+                    it.copy(transcripts = emptyList(), toolActivities = emptyList(), liveSubtitle = "")
+                }
             }
         }
+    }
+
+    private fun connectWithMicCheck(unmute: Boolean) {
+        val state = _uiState.value
+        if (!state.hasMicPermission) {
+            _uiState.update {
+                it.copy(
+                    phase = ConnectionPhase.ERROR,
+                    statusDetail = "请先允许奶蛙使用麦克风。",
+                )
+            }
+            return
+        }
+        reconnect?.cancel()
+        connectionRequested = true
+        attempts = 0
+        if (unmute && state.isMuted) {
+            _uiState.update { it.copy(isMuted = false) }
+            repository.setMuted(false)
+        }
+        repository.connect(state.serverAddress)
     }
 
     private fun handleBridgeEvent(event: VoiceBridgeEvent) {
@@ -162,7 +202,12 @@ class VoiceViewModel(
                     } else {
                         (current + TranscriptMessage(nextId(), event.role, event.text)).takeLast(60)
                     }
-                    state.copy(transcripts = updated)
+                    val nextSubtitle = when (event.role) {
+                        SpeakerRole.AGENT -> updated.last().text
+                        SpeakerRole.USER -> ""
+                        SpeakerRole.SYSTEM -> state.liveSubtitle
+                    }
+                    state.copy(transcripts = updated, liveSubtitle = nextSubtitle)
                 }
             }
 
