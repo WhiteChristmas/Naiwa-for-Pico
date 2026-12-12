@@ -116,13 +116,31 @@ class VoiceViewModel(
 
             is VoiceBridgeEvent.ToolUpdate -> {
                 _uiState.update { state ->
-                    val entry = ToolActivity(
-                        id = nextId(),
-                        name = event.name,
-                        status = event.status,
-                        summary = event.summary,
-                    )
-                    state.copy(toolActivities = (state.toolActivities + entry).takeLast(30))
+                    val existingIndex = if (event.callId.isNotBlank()) {
+                        state.toolActivities.indexOfLast { it.callId == event.callId }
+                    } else {
+                        -1
+                    }
+                    val updated = if (existingIndex >= 0) {
+                        state.toolActivities.toMutableList().apply {
+                            val current = this[existingIndex]
+                            this[existingIndex] = current.copy(
+                                name = event.name,
+                                status = event.status,
+                                summary = event.summary,
+                            )
+                        }
+                    } else {
+                        val entry = ToolActivity(
+                            id = nextId(),
+                            name = event.name,
+                            status = event.status,
+                            summary = event.summary,
+                            callId = event.callId,
+                        )
+                        (state.toolActivities + entry).takeLast(30)
+                    }
+                    state.copy(toolActivities = updated)
                 }
             }
         }

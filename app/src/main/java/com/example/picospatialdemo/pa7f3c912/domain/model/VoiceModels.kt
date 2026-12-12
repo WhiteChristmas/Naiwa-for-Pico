@@ -28,6 +28,7 @@ data class ToolActivity(
     val name: String,
     val status: String,
     val summary: String,
+    val callId: String = "",
 )
 
 /** Events emitted by [com.example.picospatialdemo.pa7f3c912.data.repository.VoiceAgentRepository]. */
@@ -37,5 +38,10 @@ sealed interface VoiceBridgeEvent {
 
     data class Transcript(val role: SpeakerRole, val text: String) : VoiceBridgeEvent
 
-    data class ToolUpdate(val name: String, val status: String, val summary: String) : VoiceBridgeEvent
+    data class ToolUpdate(
+        val name: String,
+        val status: String,
+        val summary: String,
+        val callId: String = "",
+    ) : VoiceBridgeEvent
 }

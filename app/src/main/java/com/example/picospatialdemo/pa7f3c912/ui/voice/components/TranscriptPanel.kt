@@ -94,7 +94,14 @@ fun TranscriptPanel(
                     color = PicoTheme.colorScheme.labelSecondary,
                 )
             } else {
+                val toolsListState = rememberLazyListState()
+                LaunchedEffect(toolActivities.size) {
+                    if (toolActivities.isNotEmpty()) {
+                        toolsListState.animateScrollToItem(0)
+                    }
+                }
                 LazyColumn(
+                    state = toolsListState,
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {

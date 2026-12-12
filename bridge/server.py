@@ -9,6 +9,10 @@ import json
 import os
 import re
 import subprocess
+import time
+import uuid
+from collections import deque
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -71,12 +75,20 @@ def is_destructive_command(command: str) -> bool:
     return any(re.search(pattern, lowered) for pattern in patterns)
 
 
-def run_subprocess_sync(cmd: list[str] | str, cwd: Path, timeout_sec: int, shell: bool = False) -> dict[str, Any]:
-    """Run a command synchronously in a worker thread with portable JDK and UTF-8 stdio."""
+ProgressCallback = Callable[[str], Awaitable[None]]
+
+
+def _build_subprocess_env() -> dict[str, str]:
     env = os.environ.copy()
     env["PYTHONUTF8"] = "1"
     if PORTABLE_JDK.exists():
         env["JAVA_HOME"] = str(PORTABLE_JDK)
+    return env
+
+
+def run_subprocess_sync(cmd: list[str] | str, cwd: Path, timeout_sec: int, shell: bool = False) -> dict[str, Any]:
+    """Run a command synchronously in a worker thread with portable JDK and UTF-8 stdio."""
+    env = _build_subprocess_env()
     try:
         proc = subprocess.run(
             cmd,
@@ -103,6 +115,153 @@ def run_subprocess_sync(cmd: list[str] | str, cwd: Path, timeout_sec: int, shell
         return {"exit_code": -1, "stdout": "", "stderr": str(exc)}
 
 
+def _format_agy_step_line(raw_line: str, final_state: dict[str, Any]) -> str | None:
+    """Parse one `agy --output-format stream-json` NDJSON line into a concise progress line."""
+    try:
+        payload = json.loads(raw_line)
+    except json.JSONDecodeError:
+        return raw_line.strip() or None
+
+    event = payload.get("event")
+    if event == "step_update":
+        step = payload.get("step_update") or {}
+        step_type = step.get("step_type")
+        state = step.get("state")
+        if step_type == "tool":
+            tool_name = step.get("tool_name") or "tool"
+            info = step.get("tool_info") or {}
+            params = info.get("parameters") or {}
+            detail = ""
+            if isinstance(params, dict) and params:
+                first_val = next(iter(params.values()))
+                detail = f" {str(first_val)[:70]}"
+            if state == "ACTIVE":
+                return f"-> {tool_name}{detail}"
+            if state == "DONE":
+                dur = step.get("duration_seconds")
+                dur_str = f" ({dur:.1f}s)" if isinstance(dur, (int, float)) else ""
+                return f"ok {tool_name}{dur_str}"
+        elif step_type == "agent_response" and state == "ACTIVE":
+            delta = (step.get("text_delta") or "").replace("\n", " ").strip()
+            if delta:
+                final_state["agent_preview"] = (final_state.get("agent_preview", "") + step.get("text_delta", ""))[-140:]
+                return f"reply: {final_state['agent_preview'].strip()}"
+    elif event == "result":
+        result = payload.get("result") or {}
+        final_state["status"] = result.get("status")
+        final_state["response"] = (result.get("response") or "").strip()
+        dur = result.get("duration_seconds")
+        dur_str = f" ({dur:.1f}s)" if isinstance(dur, (int, float)) else ""
+        return f"done: {final_state.get('status')}{dur_str}"
+    return None
+
+
+async def run_streaming_subprocess(
+    cmd: list[str],
+    cwd: Path,
+    timeout_sec: int,
+    headline: str,
+    on_progress: ProgressCallback | None = None,
+    parse_agy_stream: bool = False,
+) -> dict[str, Any]:
+    """Run a subprocess asynchronously while streaming live output/progress lines."""
+    env = _build_subprocess_env()
+    start = time.monotonic()
+    recent_lines: deque[str] = deque(maxlen=5)
+    stdout_chunks: list[str] = []
+    stderr_chunks: list[str] = []
+    agy_state: dict[str, Any] = {}
+    dirty = False
+
+    def format_progress() -> str:
+        elapsed = int(time.monotonic() - start)
+        header = f"[{elapsed}s] {headline}"
+        if not recent_lines:
+            return header
+        return header + "\n" + "\n".join(recent_lines)
+
+    async def emit_progress() -> None:
+        if on_progress:
+            await on_progress(format_progress())
+
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        cwd=str(cwd),
+        env=env,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+
+    async def read_stream(stream: asyncio.StreamReader | None, is_stderr: bool) -> None:
+        nonlocal dirty
+        if stream is None:
+            return
+        while True:
+            raw = await stream.readline()
+            if not raw:
+                break
+            line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+            if is_stderr:
+                stderr_chunks.append(line)
+                if line.strip():
+                    recent_lines.append(line.strip()[:120])
+                    dirty = True
+            else:
+                stdout_chunks.append(line)
+                if parse_agy_stream:
+                    formatted = _format_agy_step_line(line, agy_state)
+                    if formatted:
+                        if recent_lines and formatted.startswith("reply:") and recent_lines[-1].startswith("reply:"):
+                            recent_lines[-1] = formatted[:120]
+                        else:
+                            recent_lines.append(formatted[:120])
+                        dirty = True
+                elif line.strip():
+                    recent_lines.append(line.strip()[:120])
+                    dirty = True
+
+    async def ticker() -> None:
+        nonlocal dirty
+        while True:
+            await asyncio.sleep(0.8)
+            if dirty or (time.monotonic() - start) >= 0.8:
+                dirty = False
+                await emit_progress()
+
+    ticker_task = asyncio.create_task(ticker()) if on_progress else None
+    try:
+        await asyncio.wait_for(
+            asyncio.gather(read_stream(proc.stdout, False), read_stream(proc.stderr, True), proc.wait()),
+            timeout=timeout_sec,
+        )
+    except asyncio.TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        await proc.wait()
+        return {
+            "exit_code": -1,
+            "stdout": "\n".join(stdout_chunks).strip()[-3500:],
+            "stderr": f"Timed out after {timeout_sec}s",
+        }
+    finally:
+        if ticker_task:
+            ticker_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await ticker_task
+
+    if parse_agy_stream and agy_state.get("response"):
+        stdout_text = str(agy_state["response"])
+    else:
+        stdout_text = "\n".join(stdout_chunks).strip()
+    stderr_text = "\n".join(stderr_chunks).strip()
+    return {
+        "exit_code": proc.returncode if proc.returncode is not None else -1,
+        "stdout": stdout_text[-3500:] if len(stdout_text) > 3500 else stdout_text,
+        "stderr": stderr_text[-1500:] if len(stderr_text) > 1500 else stderr_text,
+    }
+
+
 def open_on_pc_sync(target: str, arguments: str, cwd: Path) -> dict[str, Any]:
     """Open an application, file, folder, or URL on Windows without blocking on GUI exit."""
     cleaned = target.strip()
@@ -125,7 +284,12 @@ def open_on_pc_sync(target: str, arguments: str, cwd: Path) -> dict[str, Any]:
     )
 
 
-async def execute_tool(name: str, args: dict[str, Any], workspace: Path) -> dict[str, Any]:
+async def execute_tool(
+    name: str,
+    args: dict[str, Any],
+    workspace: Path,
+    on_progress: ProgressCallback | None = None,
+) -> dict[str, Any]:
     """Execute a declared workspace/PC tool and return a JSON-serializable result dict."""
     try:
         if name == "list_workspace_files":
@@ -161,12 +325,13 @@ async def execute_tool(name: str, args: dict[str, Any], workspace: Path) -> dict
             if is_destructive_command(command):
                 return {"error": f"Blocked potentially destructive command: {command}"}
             ps_script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; " + command
-            return await asyncio.to_thread(
-                run_subprocess_sync,
+            return await run_streaming_subprocess(
                 ["powershell", "-NoProfile", "-Command", ps_script],
                 workspace,
-                45,
-                False,
+                90,
+                command[:90],
+                on_progress=on_progress,
+                parse_agy_stream=False,
             )
 
         if name == "open_on_pc":
@@ -178,12 +343,13 @@ async def execute_tool(name: str, args: dict[str, Any], workspace: Path) -> dict
             prompt = str(args.get("prompt") or "").strip()
             if not prompt:
                 return {"error": "Empty prompt"}
-            return await asyncio.to_thread(
-                run_subprocess_sync,
-                ["agy", "-p", prompt, "--output-format", "text", "--mode", "accept-edits"],
+            return await run_streaming_subprocess(
+                ["agy", "-p", prompt, "--output-format", "stream-json", "--dangerously-skip-permissions"],
                 workspace,
                 180,
-                False,
+                prompt[:80],
+                on_progress=on_progress,
+                parse_agy_stream=True,
             )
 
         return {"error": f"Unknown tool: {name}"}
@@ -318,29 +484,66 @@ class BridgeSession:
         self.session = None
         self.live_cm = None
 
+    @staticmethod
+    def _format_tool_result_summary(result: dict[str, Any], elapsed_sec: int) -> str:
+        if "error" in result and len(result) == 1:
+            return f"[{elapsed_sec}s] {result['error']}"[:280]
+        if "stdout" in result or "stderr" in result:
+            stdout = str(result.get("stdout") or "").strip()
+            stderr = str(result.get("stderr") or "").strip()
+            code = result.get("exit_code")
+            body = stdout or stderr or f"exit_code={code}"
+            tail = "\n".join(body.splitlines()[-5:])
+            return f"[{elapsed_sec}s] exit={code}\n{tail}"[:320]
+        text = json.dumps(result, ensure_ascii=False)
+        return f"[{elapsed_sec}s] {text}"[:280]
+
     async def _handle_tool_call(self, call: Any) -> None:
         call_name = getattr(call, "name", "unknown")
         call_id = getattr(call, "id", None)
+        call_key = str(call_id or uuid.uuid4().hex[:8])
         call_args = dict(getattr(call, "args", None) or {})
+        initial_preview = str(
+            call_args.get("command")
+            or call_args.get("target")
+            or call_args.get("prompt")
+            or call_args.get("relative_path")
+            or call_args.get("relative_dir")
+            or json.dumps(call_args, ensure_ascii=False)
+        )[:120]
         log_event(f"TOOL START: {call_name} args={json.dumps(call_args, ensure_ascii=False)}")
         await send_json(
             self.ws,
-            {"type": "tool", "name": call_name, "status": "running", "summary": json.dumps(call_args, ensure_ascii=False)},
+            {"type": "tool", "id": call_key, "name": call_name, "status": "running", "summary": f"[0s] {initial_preview}"},
         )
+        started = time.monotonic()
+
+        async def emit_progress(progress_text: str) -> None:
+            log_event(f"TOOL PROGRESS ({call_name}): {progress_text.splitlines()[-1][:140]}")
+            await send_json(
+                self.ws,
+                {"type": "tool", "id": call_key, "name": call_name, "status": "running", "summary": progress_text[:340]},
+            )
+
         try:
-            result = await execute_tool(call_name, call_args, self.workspace)
+            result = await execute_tool(call_name, call_args, self.workspace, on_progress=emit_progress)
+            elapsed = int(time.monotonic() - started)
             status = "error" if ("error" in result and len(result) == 1) or int(result.get("exit_code", 0)) != 0 else "done"
-            summary = json.dumps(result, ensure_ascii=False)
-            log_event(f"TOOL {status.upper()}: {call_name} -> {summary[:240]}")
-            if len(summary) > 220:
-                summary = summary[:217] + "..."
-            await send_json(self.ws, {"type": "tool", "name": call_name, "status": status, "summary": summary})
+            log_event(f"TOOL {status.upper()}: {call_name} ({elapsed}s) -> {json.dumps(result, ensure_ascii=False)[:240]}")
+            summary = self._format_tool_result_summary(result, elapsed)
+            await send_json(
+                self.ws,
+                {"type": "tool", "id": call_key, "name": call_name, "status": status, "summary": summary},
+            )
             if self.session:
                 fn_resp = types.FunctionResponse(id=call_id, name=call_name, response=result)
                 await self.session.send_tool_response(function_responses=[fn_resp])
         except Exception as exc:  # noqa: BLE001
             log_event(f"TOOL EXCEPTION: {call_name} -> {exc}")
-            await send_json(self.ws, {"type": "tool", "name": call_name, "status": "error", "summary": str(exc)})
+            await send_json(
+                self.ws,
+                {"type": "tool", "id": call_key, "name": call_name, "status": "error", "summary": str(exc)},
+            )
 
     async def _receive_loop(self) -> None:
         assert self.session is not None

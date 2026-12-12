@@ -10,11 +10,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.example.picospatialdemo.pa7f3c912.domain.model.ConnectionPhase
@@ -79,8 +87,34 @@ fun AvatarPanel(
                 .background(PicoTheme.colorScheme.fillSecondary, RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center,
         ) {
+            val infiniteTransition = rememberInfiniteTransition(label = "avatarAnim")
+            val floatY by infiniteTransition.animateFloat(
+                initialValue = -6f,
+                targetValue = 6f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "floatY",
+            )
+            val pulseScale by infiniteTransition.animateFloat(
+                initialValue = 1.0f,
+                targetValue = if (state.agentBusy) 1.06f else 1.015f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = if (state.agentBusy) 450 else 1800, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "pulseScale",
+            )
+
             SpatialModelView(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        translationY = floatY
+                        scaleX = pulseScale
+                        scaleY = pulseScale
+                    },
                 source = Source.assets(assetName),
                 resizability = Resizability.FitInside,
             ) { modelState ->

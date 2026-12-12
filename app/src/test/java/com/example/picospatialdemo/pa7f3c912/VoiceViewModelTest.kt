@@ -81,6 +81,19 @@ class VoiceViewModelTest {
         assertEquals("wss://example.com:8443", BridgeVoiceRepository.normalizeWebSocketUrl("wss://example.com:8443"))
         assertNull(BridgeVoiceRepository.normalizeWebSocketUrl("   "))
     }
+
+    @Test
+    fun toolUpdatesWithMatchingCallIdUpdateCardInPlace() = runTest {
+        fakeRepo.emit(VoiceBridgeEvent.ToolUpdate("run_dev_command", "running", "[0s] ./gradlew", callId = "c1"))
+        fakeRepo.emit(VoiceBridgeEvent.ToolUpdate("run_dev_command", "running", "[2s] compiling...", callId = "c1"))
+        fakeRepo.emit(VoiceBridgeEvent.ToolUpdate("run_dev_command", "done", "[5s] exit=0", callId = "c1"))
+        advanceUntilIdle()
+
+        val tools = viewModel.uiState.value.toolActivities
+        assertEquals(1, tools.size)
+        assertEquals("done", tools.first().status)
+        assertEquals("[5s] exit=0", tools.first().summary)
+    }
 }
 
 private class FakeVoiceAgentRepository : VoiceAgentRepository {

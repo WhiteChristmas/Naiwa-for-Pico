@@ -172,6 +172,7 @@ class BridgeVoiceRepository(
                         name = json.optString("name"),
                         status = json.optString("status"),
                         summary = json.optString("summary"),
+                        callId = json.optString("id"),
                     ),
                 )
             }

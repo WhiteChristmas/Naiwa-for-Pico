@@ -33,6 +33,23 @@ class BridgeHelpersTest(unittest.TestCase):
         self.assertTrue(server.is_destructive_command("format c: /fs:ntfs"))
         self.assertFalse(server.is_destructive_command("pico-cli device list --format json"))
 
+    def test_streaming_progress_callback_receives_updates(self) -> None:
+        updates: list[str] = []
+
+        async def collect(msg: str) -> None:
+            updates.append(msg)
+
+        result = asyncio.run(
+            server.execute_tool(
+                "run_dev_command",
+                {"command": "Write-Output 'step1'; Start-Sleep -Milliseconds 900; Write-Output 'step2'"},
+                self.workspace,
+                on_progress=collect,
+            )
+        )
+        self.assertEqual(0, result.get("exit_code"))
+        self.assertTrue(any("step1" in item for item in updates))
+
 
 if __name__ == "__main__":
     unittest.main()
