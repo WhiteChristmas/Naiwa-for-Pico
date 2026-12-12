@@ -24,6 +24,15 @@ class BridgeHelpersTest(unittest.TestCase):
         result = asyncio.run(server.execute_tool("run_dev_command", {"command": "shutdown /s /t 0"}, self.workspace))
         self.assertIn("error", result)
 
+    def test_run_dev_command_allows_powershell_format_flags(self) -> None:
+        result = asyncio.run(
+            server.execute_tool("run_dev_command", {"command": "Get-Date -Format 'yyyy-MM-dd'"}, self.workspace)
+        )
+        self.assertEqual(0, result.get("exit_code"))
+        self.assertRegex(result.get("stdout", ""), r"^\d{4}-\d{2}-\d{2}$")
+        self.assertTrue(server.is_destructive_command("format c: /fs:ntfs"))
+        self.assertFalse(server.is_destructive_command("pico-cli device list --format json"))
+
 
 if __name__ == "__main__":
     unittest.main()

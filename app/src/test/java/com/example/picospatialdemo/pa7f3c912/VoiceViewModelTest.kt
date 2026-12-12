@@ -56,14 +56,14 @@ class VoiceViewModelTest {
         viewModel.onEvent(Event.ServerAddressChanged("192.168.31.114:8765"))
         viewModel.onEvent(Event.ConnectClicked)
         fakeRepo.emit(VoiceBridgeEvent.Status(ConnectionPhase.CONNECTED, "gemini-4-live ready"))
-        fakeRepo.emit(VoiceBridgeEvent.Transcript(SpeakerRole.AGENT, "你好"))
-        fakeRepo.emit(VoiceBridgeEvent.Transcript(SpeakerRole.AGENT, "，已连上电脑。"))
+        fakeRepo.emit(VoiceBridgeEvent.Transcript(SpeakerRole.AGENT, "Hello"))
+        fakeRepo.emit(VoiceBridgeEvent.Transcript(SpeakerRole.AGENT, ", connected to PC."))
         advanceUntilIdle()
 
         assertEquals("192.168.31.114:8765", fakeRepo.lastConnectedAddress)
         assertEquals(ConnectionPhase.CONNECTED, viewModel.uiState.value.phase)
         assertEquals(1, viewModel.uiState.value.transcripts.size)
-        assertEquals("你好，已连上电脑。", viewModel.uiState.value.transcripts.first().text)
+        assertEquals("Hello, connected to PC.", viewModel.uiState.value.transcripts.first().text)
     }
 
     @Test

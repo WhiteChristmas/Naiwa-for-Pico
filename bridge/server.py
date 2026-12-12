@@ -7,7 +7,9 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import subprocess
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -21,11 +23,25 @@ BRIDGE_DIR = Path(__file__).resolve().parent
 DEFAULT_WORKSPACE = Path(os.environ.get("PICO_WORKSPACE_ROOT", BRIDGE_DIR.parent)).resolve()
 LIVE_MODEL = "gemini-4-live"
 PORTABLE_JDK = Path.home() / ".pico" / "primer-cli" / "jdk" / "jdk-21.0.13.1+2"
+LOG_FILE = BRIDGE_DIR / "bridge.log"
 
-SYSTEM_INSTRUCTION = """You are a helpful voice-controlled PC engineering assistant connected to a PICO Space Pro VR headset.
+SYSTEM_INSTRUCTION = """You are a helpful voice-controlled PC and engineering assistant connected to a PICO Space Pro VR headset.
 Respond concisely in the user's language (usually Chinese or English) because your replies are spoken aloud.
-You can inspect workspace files, run safe dev commands (git, pico-cli, gradlew), or delegate coding prompts to Antigravity CLI.
-Always report what you actually observed from tool results; never fabricate command output."""
+You can control the user's Windows PC and workspace using your tools:
+- `run_dev_command`: Run PowerShell commands for PC info, system control, files, git, pico-cli, gradlew, processes, clipboard, or media/volume.
+- `open_on_pc`: Open an application, file, folder, or webpage URL on the PC without blocking.
+- `list_workspace_files` / `read_workspace_file`: Inspect project files.
+- `run_antigravity_task`: Delegate multi-step coding, debugging, or research tasks to Antigravity CLI.
+Always verify from actual tool results and never fabricate output."""
+
+
+def log_event(message: str) -> None:
+    """Write an unbuffered timestamped log line to stdout and bridge.log."""
+    line = f"[{datetime.now().strftime('%H:%M:%S')}] {message}"
+    print(line, flush=True)
+    with contextlib.suppress(Exception):
+        with LOG_FILE.open("a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
 
 
 def resolve_workspace_path(workspace: Path, relative_path: str) -> Path:
@@ -36,9 +52,29 @@ def resolve_workspace_path(workspace: Path, relative_path: str) -> Path:
     return candidate
 
 
+def is_destructive_command(command: str) -> bool:
+    """Detect genuinely destructive disk/system commands without blocking PowerShell -Format flags."""
+    lowered = command.strip().lower()
+    patterns = (
+        r"(?:^|[;&|\s])format(?:\.com)?\s+[a-z]:",
+        r"\bformat-volume\b",
+        r"\bclear-disk\b",
+        r"\bdel\s+/s\b",
+        r"\brd\s+/s\b",
+        r"\brmdir\s+/s\b",
+        r"\brm\s+-rf\s+/(?:\s|$)",
+        r"\bshutdown(?:\.exe)?\b",
+        r"\bstop-computer\b",
+        r"\brestart-computer\b",
+        r"\breg\s+delete\b",
+    )
+    return any(re.search(pattern, lowered) for pattern in patterns)
+
+
 def run_subprocess_sync(cmd: list[str] | str, cwd: Path, timeout_sec: int, shell: bool = False) -> dict[str, Any]:
-    """Run a command synchronously in a worker thread with portable JDK on env."""
+    """Run a command synchronously in a worker thread with portable JDK and UTF-8 stdio."""
     env = os.environ.copy()
+    env["PYTHONUTF8"] = "1"
     if PORTABLE_JDK.exists():
         env["JAVA_HOME"] = str(PORTABLE_JDK)
     try:
@@ -47,6 +83,7 @@ def run_subprocess_sync(cmd: list[str] | str, cwd: Path, timeout_sec: int, shell
             cwd=str(cwd),
             env=env,
             shell=shell,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -64,6 +101,28 @@ def run_subprocess_sync(cmd: list[str] | str, cwd: Path, timeout_sec: int, shell
         return {"exit_code": -1, "stdout": "", "stderr": f"Timed out after {timeout_sec}s"}
     except Exception as exc:  # noqa: BLE001
         return {"exit_code": -1, "stdout": "", "stderr": str(exc)}
+
+
+def open_on_pc_sync(target: str, arguments: str, cwd: Path) -> dict[str, Any]:
+    """Open an application, file, folder, or URL on Windows without blocking on GUI exit."""
+    cleaned = target.strip()
+    if not cleaned:
+        return {"error": "Target cannot be empty"}
+    if is_destructive_command(cleaned) or is_destructive_command(arguments):
+        return {"error": f"Blocked potentially destructive launch target: {cleaned}"}
+
+    escaped_target = cleaned.replace("'", "''")
+    if arguments.strip():
+        escaped_args = arguments.strip().replace("'", "''")
+        ps_cmd = f"Start-Process -FilePath '{escaped_target}' -ArgumentList '{escaped_args}'"
+    else:
+        ps_cmd = f"Start-Process -FilePath '{escaped_target}'"
+    return run_subprocess_sync(
+        ["powershell", "-NoProfile", "-Command", ps_cmd],
+        cwd,
+        15,
+        False,
+    )
 
 
 async def execute_tool(name: str, args: dict[str, Any], workspace: Path) -> dict[str, Any]:
@@ -99,17 +158,21 @@ async def execute_tool(name: str, args: dict[str, Any], workspace: Path) -> dict
             command = str(args.get("command") or "").strip()
             if not command:
                 return {"error": "Empty command"}
-            lowered = command.lower()
-            blocked = ("format ", "del /s", "rd /s", "rm -rf /", "shutdown", "reg delete")
-            if any(token in lowered for token in blocked):
+            if is_destructive_command(command):
                 return {"error": f"Blocked potentially destructive command: {command}"}
+            ps_script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; " + command
             return await asyncio.to_thread(
                 run_subprocess_sync,
-                ["powershell", "-NoProfile", "-Command", command],
+                ["powershell", "-NoProfile", "-Command", ps_script],
                 workspace,
                 45,
                 False,
             )
+
+        if name == "open_on_pc":
+            target = str(args.get("target") or "")
+            arguments = str(args.get("arguments") or "")
+            return await asyncio.to_thread(open_on_pc_sync, target, arguments, workspace)
 
         if name == "run_antigravity_task":
             prompt = str(args.get("prompt") or "").strip()
@@ -117,9 +180,9 @@ async def execute_tool(name: str, args: dict[str, Any], workspace: Path) -> dict
                 return {"error": "Empty prompt"}
             return await asyncio.to_thread(
                 run_subprocess_sync,
-                ["agy", "-p", prompt, "--output-format", "text"],
+                ["agy", "-p", prompt, "--output-format", "text", "--mode", "accept-edits"],
                 workspace,
-                120,
+                180,
                 False,
             )
 
@@ -160,7 +223,7 @@ def build_live_config(thinking_level: str = "low") -> types.LiveConnectConfig:
         ),
         types.FunctionDeclaration(
             name="run_dev_command",
-            description="Run a PowerShell command inside the workspace (e.g. git status, pico-cli, gradlew).",
+            description="Run a PowerShell command on the Windows PC (e.g. Get-Date, Get-Process, git, pico-cli, gradlew, system or file queries).",
             behavior="NON_BLOCKING",
             parameters={
                 "type": "OBJECT",
@@ -171,8 +234,21 @@ def build_live_config(thinking_level: str = "low") -> types.LiveConnectConfig:
             },
         ),
         types.FunctionDeclaration(
+            name="open_on_pc",
+            description="Open a Windows application, file, folder, or webpage URL (e.g. notepad, calc, explorer, msedge, https://example.com).",
+            behavior="NON_BLOCKING",
+            parameters={
+                "type": "OBJECT",
+                "properties": {
+                    "target": {"type": "STRING", "description": "Executable name, path, folder, or URL to launch"},
+                    "arguments": {"type": "STRING", "description": "Optional command-line arguments"},
+                },
+                "required": ["target"],
+            },
+        ),
+        types.FunctionDeclaration(
             name="run_antigravity_task",
-            description="Delegate a multi-step coding or research prompt to Antigravity CLI (agy -p).",
+            description="Delegate a multi-step coding, editing, or research prompt to Antigravity CLI (agy -p).",
             behavior="NON_BLOCKING",
             parameters={
                 "type": "OBJECT",
@@ -215,11 +291,13 @@ class BridgeSession:
 
     async def start_live(self, thinking_level: str = "low") -> None:
         await self.close_live()
+        log_event(f"Starting Live session (thinking_level={thinking_level})")
         await send_json(self.ws, {"type": "status", "state": "connecting", "detail": f"Connecting {LIVE_MODEL}..."})
         config = build_live_config(thinking_level=thinking_level)
         self.live_cm = self.client.aio.live.connect(model=LIVE_MODEL, config=config)
         self.session = await self.live_cm.__aenter__()
         self.receiver_task = asyncio.create_task(self._receive_loop())
+        log_event(f"Live session connected ({LIVE_MODEL})")
         await send_json(
             self.ws,
             {"type": "status", "state": "connected", "detail": f"{LIVE_MODEL} ready ({self.workspace.name})"},
@@ -244,19 +322,25 @@ class BridgeSession:
         call_name = getattr(call, "name", "unknown")
         call_id = getattr(call, "id", None)
         call_args = dict(getattr(call, "args", None) or {})
+        log_event(f"TOOL START: {call_name} args={json.dumps(call_args, ensure_ascii=False)}")
         await send_json(
             self.ws,
             {"type": "tool", "name": call_name, "status": "running", "summary": json.dumps(call_args, ensure_ascii=False)},
         )
-        result = await execute_tool(call_name, call_args, self.workspace)
-        status = "error" if "error" in result and len(result) == 1 else "done"
-        summary = json.dumps(result, ensure_ascii=False)
-        if len(summary) > 220:
-            summary = summary[:217] + "..."
-        await send_json(self.ws, {"type": "tool", "name": call_name, "status": status, "summary": summary})
-        if self.session:
-            fn_resp = types.FunctionResponse(id=call_id, name=call_name, response=result)
-            await self.session.send_tool_response(function_responses=[fn_resp])
+        try:
+            result = await execute_tool(call_name, call_args, self.workspace)
+            status = "error" if ("error" in result and len(result) == 1) or int(result.get("exit_code", 0)) != 0 else "done"
+            summary = json.dumps(result, ensure_ascii=False)
+            log_event(f"TOOL {status.upper()}: {call_name} -> {summary[:240]}")
+            if len(summary) > 220:
+                summary = summary[:217] + "..."
+            await send_json(self.ws, {"type": "tool", "name": call_name, "status": status, "summary": summary})
+            if self.session:
+                fn_resp = types.FunctionResponse(id=call_id, name=call_name, response=result)
+                await self.session.send_tool_response(function_responses=[fn_resp])
+        except Exception as exc:  # noqa: BLE001
+            log_event(f"TOOL EXCEPTION: {call_name} -> {exc}")
+            await send_json(self.ws, {"type": "tool", "name": call_name, "status": "error", "summary": str(exc)})
 
     async def _receive_loop(self) -> None:
         assert self.session is not None
@@ -275,11 +359,13 @@ class BridgeSession:
                         if getattr(sc, "interrupted", False) is True:
                             await send_json(self.ws, {"type": "interrupt"})
                         if sc.input_transcription and sc.input_transcription.text:
+                            log_event(f"USER: {sc.input_transcription.text}")
                             await send_json(
                                 self.ws,
                                 {"type": "transcript", "role": "user", "text": sc.input_transcription.text},
                             )
                         if sc.output_transcription and sc.output_transcription.text:
+                            log_event(f"AGENT: {sc.output_transcription.text}")
                             await send_json(
                                 self.ws,
                                 {"type": "transcript", "role": "agent", "text": sc.output_transcription.text},
@@ -309,6 +395,7 @@ class BridgeSession:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
+            log_event(f"Live receive ended: {exc}")
             await send_json(self.ws, {"type": "status", "state": "error", "detail": f"Live receive ended: {exc}"})
 
     async def handle_client_messages(self) -> None:
@@ -317,7 +404,15 @@ class BridgeSession:
                 if isinstance(message, bytes):
                     if self.session and not self.muted:
                         blob = types.Blob(data=message, mime_type="audio/pcm;rate=16000")
-                        await self.session.send_realtime_input(audio=blob)
+                        try:
+                            await self.session.send_realtime_input(audio=blob)
+                        except Exception as exc:  # noqa: BLE001
+                            log_event(f"Audio send failed: {exc}")
+                            await self.close_live()
+                            await send_json(
+                                self.ws,
+                                {"type": "status", "state": "error", "detail": f"Live audio stream closed: {exc}"},
+                            )
                 else:
                     data = json.loads(message)
                     msg_type = data.get("type")
@@ -343,6 +438,7 @@ class BridgeSession:
                         if text:
                             if not self.session:
                                 await self.start_live()
+                            log_event(f"USER(text): {text}")
                             await send_json(self.ws, {"type": "transcript", "role": "user", "text": text})
                             await self.session.send_realtime_input(text=text)
         finally:
@@ -357,11 +453,16 @@ async def serve(host: str, port: int, workspace: Path) -> None:
     client = genai.Client(http_options={"api_version": "v1beta"})
 
     async def on_connect(ws: ServerConnection) -> None:
+        remote = getattr(ws, "remote_address", None)
+        log_event(f"VR client connected: {remote}")
         bridge = BridgeSession(ws, client, workspace)
         await send_json(ws, {"type": "status", "state": "ready", "detail": f"Connected to bridge ({workspace})"})
-        await bridge.handle_client_messages()
+        try:
+            await bridge.handle_client_messages()
+        finally:
+            log_event(f"VR client disconnected: {remote}")
 
-    print(f"PICO VR Voice Bridge listening on ws://{host}:{port} (workspace={workspace})")
+    log_event(f"PICO VR Voice Bridge listening on ws://{host}:{port} (workspace={workspace})")
     async with websockets.serve(on_connect, host, port, max_size=4 * 1024 * 1024):
         await asyncio.Future()
 

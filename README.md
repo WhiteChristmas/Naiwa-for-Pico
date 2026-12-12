@@ -1,4 +1,4 @@
-# PicoSpatialDemo
+# PicoSpatialExplorer
 
 A native **PICO Spatial SDK** (`Android / Kotlin` + `SpatialUI`) voice-agent client for **PICO Space Pro**, paired with a PC-side **Gemini 4 Live** WebSocket bridge (`bridge/`) for hands-free voice interaction with your local development workspace.
 
@@ -34,10 +34,10 @@ A native **PICO Spatial SDK** (`Android / Kotlin` + `SpatialUI`) voice-agent cli
    pico-cli app launch com.example.picospatialdemo.pa7f3c912
    ```
 
-## 模型来源声明 / 3D Model Attribution
-本项目中的 3D 角色形象展示使用的是第三方创作者发布于模之屋的模型资源（**不包含在 Git 仓库分发中**）：
+## 3D Model Attribution
+The 3D character avatar display in this project uses a third-party model published on PlayBox (**not distributed in this Git repository**):
 
-- **模型名称：** `Gemini 和 Q版Gemini`
-- **作者：** `猫本原理`
-- **原发布页：** https://www.aplaybox.com/details/model/j3wPUkMfSsD3 （模之屋 PlayBox）
-- **使用说明：** 为尊重原作者版权与配布条款，`.gitignore` 已排除 `app/src/main/assets/gemini_avatar.glb`，本仓库仅保留加载逻辑与占位模型 `box.usdz`。如需使用该 3D 形象，请前往上述原发布页自行下载并遵守原作者的使用许可后，转换为 `.glb` 放入 `app/src/main/assets/gemini_avatar.glb`。
+- **Model Name:** `Gemini & Chibi Gemini`
+- **Author:** `Maobenyuanli`
+- **Original Release Page:** https://www.aplaybox.com/details/model/j3wPUkMfSsD3 (PlayBox)
+- **Usage Notes:** To respect the original author's copyright and distribution terms, `.gitignore` excludes `app/src/main/assets/gemini_avatar.glb`, and this repository only includes the loading logic and the placeholder model `box.usdz`. To use the 3D avatar, please download it from the release page above in compliance with the author's license terms, convert it to `.glb`, and place it at `app/src/main/assets/gemini_avatar.glb`.

@@ -27,6 +27,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "PicoSpatialDemo"
+rootProject.name = "PicoSpatialExplorer"
 
 include(":app")

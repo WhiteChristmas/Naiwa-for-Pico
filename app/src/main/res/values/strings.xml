@@ -1,4 +1,4 @@
 <resources>
-    <string name="app_name">PicoSpatialDemo</string>
+    <string name="app_name">PicoSpatialExplorer</string>
     <string name="hello">Hello, Spatial SDK!</string>
 </resources>
