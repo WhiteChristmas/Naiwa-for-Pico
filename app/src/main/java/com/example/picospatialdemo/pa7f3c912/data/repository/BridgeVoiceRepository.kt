@@ -1,12 +1,14 @@
 package com.example.picospatialdemo.pa7f3c912.data.repository
 
 import com.example.picospatialdemo.pa7f3c912.domain.model.ConnectionPhase
+import com.example.picospatialdemo.pa7f3c912.domain.model.PetMood
 import com.example.picospatialdemo.pa7f3c912.domain.model.SpeakerRole
 import com.example.picospatialdemo.pa7f3c912.domain.model.VoiceBridgeEvent
 import com.example.picospatialdemo.pa7f3c912.platform.VoiceAudioEngine
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -26,6 +28,7 @@ class BridgeVoiceRepository(
 ) : VoiceAgentRepository {
 
     private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
         .build()
@@ -42,37 +45,29 @@ class BridgeVoiceRepository(
     override fun connect(serverAddress: String) {
         val url = normalizeWebSocketUrl(serverAddress)
         if (url == null) {
-            _events.tryEmit(VoiceBridgeEvent.Status(ConnectionPhase.ERROR, "Bridge address cannot be empty."))
+            _events.tryEmit(VoiceBridgeEvent.Status(ConnectionPhase.ERROR, "电脑地址无效，请在连接设置中修改。"))
             return
         }
 
         disconnectInternal(emitDisconnected = false)
-        _events.tryEmit(VoiceBridgeEvent.Status(ConnectionPhase.CONNECTING, "Connecting to $url..."))
+        _events.tryEmit(VoiceBridgeEvent.Status(ConnectionPhase.CONNECTING, "正在连接电脑…"))
 
         val request = Request.Builder().url(url).build()
         webSocket = httpClient.newWebSocket(
             request,
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
-                    webSocket.send(JSONObject().put("type", "start").put("thinking_level", "low").toString())
-                    audioEngine.setMuted(muted)
-                    audioEngine.start(
-                        onMicChunk = { chunk ->
-                            if (!muted) {
-                                this@BridgeVoiceRepository.webSocket?.send(chunk.toByteString())
-                            }
-                        },
-                        onError = { err ->
-                            _events.tryEmit(VoiceBridgeEvent.Transcript(SpeakerRole.SYSTEM, err))
-                        },
-                    )
+                    if (webSocket !== this@BridgeVoiceRepository.webSocket) return
+                    retryVoice()
                 }
 
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                    if (webSocket !== this@BridgeVoiceRepository.webSocket) return
                     audioEngine.playPcmChunk(bytes.toByteArray())
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (webSocket !== this@BridgeVoiceRepository.webSocket) return
                     handleJsonMessage(text)
                 }
 
@@ -81,6 +76,7 @@ class BridgeVoiceRepository(
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    if (webSocket !== this@BridgeVoiceRepository.webSocket) return
                     audioEngine.stop()
                     this@BridgeVoiceRepository.webSocket = null
                     _events.tryEmit(
@@ -92,16 +88,32 @@ class BridgeVoiceRepository(
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    if (webSocket !== this@BridgeVoiceRepository.webSocket) return
                     audioEngine.stop()
                     this@BridgeVoiceRepository.webSocket = null
                     _events.tryEmit(
                         VoiceBridgeEvent.Status(
                             ConnectionPhase.ERROR,
-                            t.message ?: "WebSocket connection failed",
+                            "电脑连接失败，请确认语音服务已启动，并检查地址和网络。",
                         ),
                     )
                 }
             },
+        )
+    }
+
+    override fun retryVoice() {
+        webSocket?.send(JSONObject().put("type", "start").put("thinking_level", "low").toString())
+    }
+
+    private fun startAudio(socket: WebSocket, audioInput: Boolean) {
+        audioEngine.setMuted(muted)
+        audioEngine.start(
+            audioInput = audioInput,
+            onMicChunk = { chunk ->
+                if (!muted && webSocket === socket) socket.send(chunk.toByteString())
+            },
+            onError = { err -> _events.tryEmit(VoiceBridgeEvent.Transcript(SpeakerRole.SYSTEM, err)) },
         )
     }
 
@@ -146,10 +158,21 @@ class BridgeVoiceRepository(
                 val state = json.optString("state")
                 val detail = json.optString("detail")
                 val phase = when (state) {
-                    "connected", "listening", "thinking", "idle", "muted", "ready" -> ConnectionPhase.CONNECTED
-                    "connecting" -> ConnectionPhase.CONNECTING
+                    "connected", "listening", "thinking", "idle", "muted" -> ConnectionPhase.CONNECTED
+                    "ready", "connecting" -> ConnectionPhase.VOICE_CONNECTING
+                    "voice_error" -> ConnectionPhase.VOICE_ERROR
                     "error" -> ConnectionPhase.ERROR
                     else -> ConnectionPhase.DISCONNECTED
+                }
+                when (phase) {
+                    ConnectionPhase.ERROR, ConnectionPhase.DISCONNECTED -> disconnectInternal(emitDisconnected = false)
+                    ConnectionPhase.VOICE_CONNECTING, ConnectionPhase.VOICE_ERROR -> audioEngine.stop()
+                    ConnectionPhase.CONNECTED -> if (state == "connected") {
+                        val input = json.optBoolean("audio_input", true)
+                        if (json.has("audio_input")) _events.tryEmit(VoiceBridgeEvent.AgentReady(input))
+                        webSocket?.let { startAudio(it, input) }
+                    }
+                    ConnectionPhase.CONNECTING -> Unit
                 }
                 _events.tryEmit(VoiceBridgeEvent.Status(phase, detail, agentBusy = state == "thinking"))
             }
@@ -177,6 +200,8 @@ class BridgeVoiceRepository(
                 )
             }
 
+            "pet" -> _events.tryEmit(VoiceBridgeEvent.Pet(PetMood.fromWire(json.optString("state"))))
+
             "interrupt" -> audioEngine.clearPlayback()
         }
     }
@@ -185,11 +210,16 @@ class BridgeVoiceRepository(
         internal fun normalizeWebSocketUrl(raw: String): String? {
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) return null
-            return if (trimmed.startsWith("ws://") || trimmed.startsWith("wss://")) {
-                trimmed
-            } else {
-                "ws://$trimmed"
+            val address = when {
+                trimmed.startsWith("ws://") || trimmed.startsWith("wss://") -> trimmed
+                "://" in trimmed -> return null
+                else -> "ws://$trimmed"
             }
+            val authority = address.substringAfter("://").substringBefore('/')
+            if (authority.isBlank() || authority.endsWith(':') || address.any { it.isWhitespace() }) return null
+            val parsed = address.replaceFirst("ws", "http").toHttpUrlOrNull() ?: return null
+            if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return null
+            return address
         }
     }
 }

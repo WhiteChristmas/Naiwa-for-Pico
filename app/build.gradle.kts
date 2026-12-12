@@ -39,6 +39,7 @@ android {
         compose = true
     }
     androidResources {
+        ignoreAssetsPattern = "gemini_avatar.glb:gemini_avatar.usdz"
         noCompress += listOf(".glb", ".usdz")
     }
 }

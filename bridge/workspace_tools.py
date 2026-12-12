@@ -1,0 +1,410 @@
+"""Workspace tools shared by the independent agent and Gemini Live."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+from collections import deque
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import Any
+
+from google.genai import types
+
+PORTABLE_JDK = Path.home() / ".pico" / "primer-cli" / "jdk" / "jdk-21.0.13.1+2"
+
+
+def resolve_workspace_path(workspace: Path, relative_path: str) -> Path:
+    """Resolve a path relative to workspace and reject directory traversal outside it."""
+    candidate = (workspace / (relative_path or ".")).resolve()
+    if candidate != workspace and workspace not in candidate.parents:
+        raise ValueError(f"Path escapes workspace root: {relative_path}")
+    return candidate
+
+
+def is_destructive_command(command: str) -> bool:
+    """Detect genuinely destructive disk/system commands without blocking PowerShell -Format flags."""
+    lowered = command.strip().lower()
+    patterns = (
+        r"(?:^|[;&|\s])format(?:\.com)?\s+[a-z]:",
+        r"\bformat-volume\b",
+        r"\bclear-disk\b",
+        r"\bdel\s+/s\b",
+        r"\brd\s+/s\b",
+        r"\brmdir\s+/s\b",
+        r"\brm\s+-rf\s+/(?:\s|$)",
+        r"\bshutdown(?:\.exe)?\b",
+        r"\bstop-computer\b",
+        r"\brestart-computer\b",
+        r"\breg\s+delete\b",
+    )
+    return any(re.search(pattern, lowered) for pattern in patterns)
+
+
+ProgressCallback = Callable[[str], Awaitable[None]]
+
+
+def _build_subprocess_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env["PYTHONUTF8"] = "1"
+    if PORTABLE_JDK.exists():
+        env["JAVA_HOME"] = str(PORTABLE_JDK)
+    return env
+
+
+def run_subprocess_sync(cmd: list[str] | str, cwd: Path, timeout_sec: int, shell: bool = False) -> dict[str, Any]:
+    """Run a command synchronously in a worker thread with portable JDK and UTF-8 stdio."""
+    env = _build_subprocess_env()
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(cwd),
+            env=env,
+            shell=shell,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_sec,
+        )
+        stdout = (proc.stdout or "").strip()
+        stderr = (proc.stderr or "").strip()
+        return {
+            "exit_code": proc.returncode,
+            "stdout": stdout[-3500:] if len(stdout) > 3500 else stdout,
+            "stderr": stderr[-1500:] if len(stderr) > 1500 else stderr,
+        }
+    except subprocess.TimeoutExpired:
+        return {"exit_code": -1, "stdout": "", "stderr": f"Timed out after {timeout_sec}s"}
+    except Exception as exc:  # noqa: BLE001
+        return {"exit_code": -1, "stdout": "", "stderr": str(exc)}
+
+
+def _format_codex_event(raw_line: str, state: dict[str, str]) -> str | None:
+    """Summarize Codex JSONL events without forwarding raw command output."""
+    try:
+        event = json.loads(raw_line)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(event, dict):
+        return None
+    kind = event.get("type")
+    if kind == "turn.started":
+        return "Codex started"
+    if kind == "turn.failed":
+        state["error"] = (event.get("error") or {}).get("message") or "Codex task failed"
+        return state["error"]
+    if kind == "error":
+        return event.get("message")
+    if kind not in ("item.started", "item.completed"):
+        return None
+    item = event.get("item") or {}
+    item_type = item.get("type")
+    if item_type == "agent_message" and kind == "item.completed":
+        state["response"] = (item.get("text") or "").strip()
+        return "reply: " + state["response"].replace("\n", " ")
+    if item_type == "command_execution":
+        return f"{item.get('status', kind)}: {item.get('command', '')}"
+    if item_type == "file_change":
+        return "Files: " + ", ".join(change["path"] for change in item.get("changes", []))
+    return None
+
+
+async def run_streaming_subprocess(
+    cmd: list[str],
+    cwd: Path,
+    timeout_sec: int,
+    headline: str,
+    on_progress: ProgressCallback | None = None,
+    codex_prompt: str | None = None,
+) -> dict[str, Any]:
+    """Run a subprocess asynchronously while streaming live output/progress lines."""
+    env = _build_subprocess_env()
+    start = time.monotonic()
+    recent_lines: deque[str] = deque(maxlen=5)
+    stdout_chunks: list[str] = []
+    stderr_chunks: list[str] = []
+    codex_state: dict[str, str] = {}
+    dirty = False
+
+    def format_progress() -> str:
+        elapsed = int(time.monotonic() - start)
+        header = f"[{elapsed}s] {headline}"
+        if not recent_lines:
+            return header
+        return header + "\n" + "\n".join(recent_lines)
+
+    async def emit_progress() -> None:
+        if on_progress:
+            await on_progress(format_progress())
+
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        cwd=str(cwd),
+        env=env,
+        stdin=asyncio.subprocess.PIPE if codex_prompt is not None else asyncio.subprocess.DEVNULL,
+        limit=8 * 1024 * 1024,  # JSONL events may contain a full command transcript.
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+
+    async def read_stream(stream: asyncio.StreamReader | None, is_stderr: bool) -> None:
+        nonlocal dirty
+        if stream is None:
+            return
+        while True:
+            raw = await stream.readline()
+            if not raw:
+                break
+            line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+            if is_stderr:
+                stderr_chunks.append(line)
+            elif codex_prompt is not None:
+                line = _format_codex_event(line, codex_state) or ""
+            else:
+                stdout_chunks.append(line)
+            if line.strip():
+                recent_lines.append(line.strip()[:120])
+                dirty = True
+
+    async def send_prompt() -> None:
+        if codex_prompt is not None and proc.stdin is not None:
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                proc.stdin.write(codex_prompt.encode("utf-8"))
+                await proc.stdin.drain()
+                proc.stdin.close()
+
+    async def ticker() -> None:
+        nonlocal dirty
+        while True:
+            await asyncio.sleep(0.8)
+            if dirty or (time.monotonic() - start) >= 0.8:
+                dirty = False
+                await emit_progress()
+
+    ticker_task = asyncio.create_task(ticker()) if on_progress else None
+    try:
+        await asyncio.wait_for(
+            asyncio.gather(send_prompt(), read_stream(proc.stdout, False), read_stream(proc.stderr, True), proc.wait()),
+            timeout=timeout_sec,
+        )
+    except asyncio.CancelledError:
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            await proc.wait()
+        raise
+    except asyncio.TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        await proc.wait()
+        return {
+            "exit_code": -1,
+            "stdout": "\n".join(stdout_chunks).strip()[-3500:],
+            "stderr": f"Timed out after {timeout_sec}s",
+        }
+    finally:
+        if ticker_task:
+            ticker_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await ticker_task
+
+    stdout_text = "\n".join(stdout_chunks).strip()
+    if codex_prompt is not None:
+        if "error" in codex_state:
+            return {"exit_code": proc.returncode or 1, "stdout": "", "stderr": codex_state["error"][-1500:]}
+        if proc.returncode == 0:
+            stdout_text = codex_state.get("response", "")
+            if not stdout_text:
+                return {"exit_code": 1, "stdout": "", "stderr": "Codex returned no final message"}
+    stderr_text = "\n".join(stderr_chunks).strip()
+    return {
+        "exit_code": proc.returncode if proc.returncode is not None else -1,
+        "stdout": stdout_text[-3500:] if len(stdout_text) > 3500 else stdout_text,
+        "stderr": stderr_text[-1500:] if len(stderr_text) > 1500 else stderr_text,
+    }
+
+
+def open_on_pc_sync(target: str, arguments: str, cwd: Path) -> dict[str, Any]:
+    """Open an application, file, folder, or URL on Windows without blocking on GUI exit."""
+    cleaned = target.strip()
+    if not cleaned:
+        return {"error": "Target cannot be empty"}
+    if is_destructive_command(cleaned) or is_destructive_command(arguments):
+        return {"error": f"Blocked potentially destructive launch target: {cleaned}"}
+
+    escaped_target = cleaned.replace("'", "''")
+    if arguments.strip():
+        escaped_args = arguments.strip().replace("'", "''")
+        ps_cmd = f"Start-Process -FilePath '{escaped_target}' -ArgumentList '{escaped_args}'"
+    else:
+        ps_cmd = f"Start-Process -FilePath '{escaped_target}'"
+    return run_subprocess_sync(
+        ["powershell", "-NoProfile", "-Command", ps_cmd],
+        cwd,
+        15,
+        False,
+    )
+
+
+EXTENSIONS: dict[str, tuple[types.FunctionDeclaration, Callable]] = {}
+
+
+def register_tool(spec: types.FunctionDeclaration, handler: Callable) -> None:
+    """Register a trusted async handler(args, workspace) before serving connections."""
+    if not spec.name or spec.name in {tool.name for tool in tool_declarations()}:
+        raise ValueError(f"Invalid or duplicate tool name: {spec.name}")
+    EXTENSIONS[spec.name] = (spec, handler)
+
+
+async def execute_tool(
+    name: str,
+    args: dict[str, Any],
+    workspace: Path,
+    on_progress: ProgressCallback | None = None,
+) -> dict[str, Any]:
+    """Execute a declared workspace/PC tool and return a JSON-serializable result dict."""
+    try:
+        if name == "list_workspace_files":
+            rel = str(args.get("relative_dir") or ".")
+            target = resolve_workspace_path(workspace, rel)
+            if not target.is_dir():
+                return {"error": f"Not a directory: {rel}"}
+            entries = sorted(
+                f"{item.name}/" if item.is_dir() else item.name
+                for item in target.iterdir()
+                if item.name not in {".git", ".gradle", "build", ".venv", "__pycache__"}
+            )
+            return {"directory": rel, "entries": entries[:80]}
+
+        if name == "read_workspace_file":
+            rel = str(args.get("relative_path") or "")
+            max_lines = min(int(args.get("max_lines") or 120), 300)
+            target = resolve_workspace_path(workspace, rel)
+            if not target.is_file():
+                return {"error": f"File not found: {rel}"}
+            lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+            truncated = len(lines) > max_lines
+            return {
+                "path": rel,
+                "content": "\n".join(lines[:max_lines]),
+                "truncated": truncated,
+            }
+
+        if name == "run_dev_command":
+            command = str(args.get("command") or "").strip()
+            if not command:
+                return {"error": "Empty command"}
+            if is_destructive_command(command):
+                return {"error": f"Blocked potentially destructive command: {command}"}
+            ps_script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; " + command
+            return await run_streaming_subprocess(
+                ["powershell", "-NoProfile", "-Command", ps_script],
+                workspace,
+                90,
+                command[:90],
+                on_progress=on_progress,
+            )
+
+        if name == "open_on_pc":
+            target = str(args.get("target") or "")
+            arguments = str(args.get("arguments") or "")
+            return await asyncio.to_thread(open_on_pc_sync, target, arguments, workspace)
+
+        if name == "run_codex_task":
+            prompt = str(args.get("prompt") or "").strip()
+            if not prompt:
+                return {"error": "Empty prompt"}
+            codex = shutil.which("codex")
+            if not codex:
+                return {"error": "Codex CLI not found. Install it and add it to PATH on the bridge PC."}
+            return await run_streaming_subprocess(
+                [codex, "exec", "--json", "--sandbox", "workspace-write", "-"],
+                workspace,
+                180,
+                prompt[:80],
+                on_progress=on_progress,
+                codex_prompt=prompt,
+            )
+
+        if name in EXTENSIONS:
+            return await EXTENSIONS[name][1](args, workspace)
+        return {"error": f"Unknown tool: {name}"}
+    except Exception as exc:  # noqa: BLE001
+        return {"error": str(exc)}
+
+
+def tool_declarations() -> list[types.FunctionDeclaration]:
+    declarations = [
+        types.FunctionDeclaration(
+            name="list_workspace_files",
+            description="List files and subdirectories inside the PICO project workspace.",
+            behavior="NON_BLOCKING",
+            parameters={
+                "type": "OBJECT",
+                "properties": {
+                    "relative_dir": {
+                        "type": "STRING",
+                        "description": "Relative directory path inside the workspace (default '.')",
+                    }
+                },
+            },
+        ),
+        types.FunctionDeclaration(
+            name="read_workspace_file",
+            description="Read a text file inside the PICO project workspace.",
+            behavior="NON_BLOCKING",
+            parameters={
+                "type": "OBJECT",
+                "properties": {
+                    "relative_path": {"type": "STRING", "description": "File path relative to workspace"},
+                    "max_lines": {"type": "INTEGER", "description": "Maximum lines to return (up to 300)"},
+                },
+                "required": ["relative_path"],
+            },
+        ),
+        types.FunctionDeclaration(
+            name="run_dev_command",
+            description="Run a PowerShell command on the Windows PC (e.g. Get-Date, Get-Process, git, pico-cli, gradlew, system or file queries).",
+            behavior="NON_BLOCKING",
+            parameters={
+                "type": "OBJECT",
+                "properties": {
+                    "command": {"type": "STRING", "description": "PowerShell command to execute"},
+                },
+                "required": ["command"],
+            },
+        ),
+        types.FunctionDeclaration(
+            name="open_on_pc",
+            description="Open a Windows application, file, folder, or webpage URL (e.g. notepad, calc, explorer, msedge, https://example.com).",
+            behavior="NON_BLOCKING",
+            parameters={
+                "type": "OBJECT",
+                "properties": {
+                    "target": {"type": "STRING", "description": "Executable name, path, folder, or URL to launch"},
+                    "arguments": {"type": "STRING", "description": "Optional command-line arguments"},
+                },
+                "required": ["target"],
+            },
+        ),
+        types.FunctionDeclaration(
+            name="run_codex_task",
+            description="Delegate a multi-step coding, editing, or research prompt to Codex CLI (codex exec).",
+            behavior="NON_BLOCKING",
+            parameters={
+                "type": "OBJECT",
+                "properties": {
+                    "prompt": {"type": "STRING", "description": "Task prompt for Codex CLI"},
+                },
+                "required": ["prompt"],
+            },
+        ),
+    ]
+    return declarations + [spec for spec, _ in EXTENSIONS.values()]

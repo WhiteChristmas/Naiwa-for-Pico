@@ -83,6 +83,74 @@ class VoiceViewModelTest {
     }
 
     @Test
+    fun invalidSettingsCannotBecomeBridgeAddresses() {
+        for (address in listOf("host:99999", "ws://", "host:", "not a host", "https://example.com")) {
+            assertNull(address, BridgeVoiceRepository.normalizeWebSocketUrl(address))
+        }
+    }
+
+    @Test
+    fun draftSurvivesOfflineSendUntilUserSendsWhileConnected() = runTest {
+        viewModel.onEvent(Event.DraftTextChanged("  介绍项目  "))
+        viewModel.onEvent(Event.SendTextClicked)
+        assertEquals("  介绍项目  ", viewModel.uiState.value.draftText)
+        fakeRepo.emit(VoiceBridgeEvent.Status(ConnectionPhase.CONNECTED, "connected"))
+        advanceUntilIdle()
+        assertNull(fakeRepo.sentText)
+        viewModel.onEvent(Event.SendTextClicked)
+        assertEquals("介绍项目", fakeRepo.sentText)
+        assertEquals("", viewModel.uiState.value.draftText)
+    }
+
+    @Test
+    fun pcRetryStopsAfterThreeAttempts() = runTest {
+        viewModel.onEvent(Event.MicPermissionUpdated(true))
+        viewModel.onEvent(Event.ConnectClicked)
+        repeat(4) {
+            fakeRepo.emit(VoiceBridgeEvent.Status(ConnectionPhase.ERROR, "offline"))
+            advanceUntilIdle()
+        }
+        assertEquals(4, fakeRepo.connections)
+        assertEquals(ConnectionPhase.ERROR, viewModel.uiState.value.phase)
+    }
+
+    @Test
+    fun disconnectCancelsQueuedRetry() = runTest {
+        viewModel.onEvent(Event.MicPermissionUpdated(true))
+        viewModel.onEvent(Event.ConnectClicked)
+        fakeRepo.emit(VoiceBridgeEvent.Status(ConnectionPhase.ERROR, "offline"))
+        testDispatcher.scheduler.runCurrent()
+        assertEquals(ConnectionPhase.CONNECTING, viewModel.uiState.value.phase)
+        viewModel.onEvent(Event.DisconnectClicked)
+        advanceUntilIdle()
+        assertEquals(1, fakeRepo.connections)
+    }
+
+    @Test
+    fun voiceOutageKeepsTasksAndDraft() = runTest {
+        viewModel.onEvent(Event.DraftTextChanged("继续"))
+        fakeRepo.emit(VoiceBridgeEvent.ToolUpdate("run_codex_task", "running", "working", "v"))
+        fakeRepo.emit(VoiceBridgeEvent.Status(ConnectionPhase.VOICE_ERROR, "offline"))
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.pcConnected)
+        assertEquals("running", viewModel.uiState.value.toolActivities.single().status)
+        viewModel.onEvent(Event.SendTextClicked)
+        assertEquals("继续", viewModel.uiState.value.draftText)
+        viewModel.onEvent(Event.RetryVoiceClicked)
+        assertEquals(1, fakeRepo.retries)
+        assertNull(fakeRepo.lastConnectedAddress)
+    }
+
+    @Test
+    fun interruptedTasksDoNotStayMarkedRunning() = runTest {
+        fakeRepo.emit(VoiceBridgeEvent.ToolUpdate("run_codex_task", "running", "starting", "a"))
+        fakeRepo.emit(VoiceBridgeEvent.ToolUpdate("read_workspace_file", "done", "complete", "b"))
+        fakeRepo.emit(VoiceBridgeEvent.Status(ConnectionPhase.ERROR, "offline"))
+        advanceUntilIdle()
+        assertEquals(listOf("unknown", "done"), viewModel.uiState.value.toolActivities.map { it.status })
+    }
+
+    @Test
     fun toolUpdatesWithMatchingCallIdUpdateCardInPlace() = runTest {
         fakeRepo.emit(VoiceBridgeEvent.ToolUpdate("run_dev_command", "running", "[0s] ./gradlew", callId = "c1"))
         fakeRepo.emit(VoiceBridgeEvent.ToolUpdate("run_dev_command", "running", "[2s] compiling...", callId = "c1"))
@@ -101,6 +169,7 @@ private class FakeVoiceAgentRepository : VoiceAgentRepository {
     override val events: Flow<VoiceBridgeEvent> = _events
 
     var lastConnectedAddress: String? = null
+    var sentText: String? = null
     var lastMuted: Boolean? = null
 
     suspend fun emit(event: VoiceBridgeEvent) {
@@ -108,8 +177,13 @@ private class FakeVoiceAgentRepository : VoiceAgentRepository {
     }
 
     override fun connect(serverAddress: String) {
+        connections++
         lastConnectedAddress = serverAddress
     }
+
+    var connections = 0
+    var retries = 0
+    override fun retryVoice() { retries++ }
 
     override fun disconnect() = Unit
 
@@ -117,7 +191,7 @@ private class FakeVoiceAgentRepository : VoiceAgentRepository {
         lastMuted = muted
     }
 
-    override fun sendText(text: String) = Unit
+    override fun sendText(text: String) { sentText = text }
 
     override fun release() = Unit
 }

@@ -1,10 +1,13 @@
 [project]
 name = "pico-vr-voice-bridge"
 version = "0.1.0"
-description = "Gemini 4 Live WebSocket bridge for PICO Space Pro voice agent"
+description = "Naiwa modular voice agent and Gemini Live bridge for PICO Space Pro"
 requires-python = ">=3.11"
 dependencies = [
     "google-genai>=3.2.0",
+    "httpx>=0.29.0",
+    "numpy>=2.4.6",
     "python-dotenv>=1.0.0",
+    "sherpa-onnx>=2.0.4",
     "websockets>=14.0",
 ]

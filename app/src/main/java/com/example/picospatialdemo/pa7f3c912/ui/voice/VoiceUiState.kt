@@ -1,6 +1,7 @@
 package com.example.picospatialdemo.pa7f3c912.ui.voice
 
 import com.example.picospatialdemo.pa7f3c912.domain.model.ConnectionPhase
+import com.example.picospatialdemo.pa7f3c912.domain.model.PetMood
 import com.example.picospatialdemo.pa7f3c912.domain.model.ToolActivity
 import com.example.picospatialdemo.pa7f3c912.domain.model.TranscriptMessage
 
@@ -8,6 +9,9 @@ data class VoiceUiState(
     val serverAddress: String = DEFAULT_BRIDGE_ADDRESS,
     val phase: ConnectionPhase = ConnectionPhase.DISCONNECTED,
     val statusDetail: String = "Ready to connect",
+    val localAgent: Boolean = false,
+    val audioInput: Boolean = true,
+    val mood: PetMood = PetMood.IDLE,
     val agentBusy: Boolean = false,
     val isMuted: Boolean = false,
     val hasMicPermission: Boolean = false,
@@ -15,6 +19,10 @@ data class VoiceUiState(
     val transcripts: List<TranscriptMessage> = emptyList(),
     val toolActivities: List<ToolActivity> = emptyList(),
 ) {
+    val pcConnected: Boolean
+        get() = phase == ConnectionPhase.CONNECTED || phase == ConnectionPhase.VOICE_CONNECTING ||
+            phase == ConnectionPhase.VOICE_ERROR
+
     companion object {
         const val DEFAULT_BRIDGE_ADDRESS = "192.168.31.114:8765"
     }
@@ -26,6 +34,8 @@ sealed interface Event {
     data class MicPermissionUpdated(val granted: Boolean) : Event
 
     data object ConnectClicked : Event
+
+    data object RetryVoiceClicked : Event
 
     data object DisconnectClicked : Event
 

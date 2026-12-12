@@ -1,4 +1,4 @@
-"""Gemini 4 Live WebSocket bridge for the PICO Space Pro native voice client."""
+"""Naiwa PC agent service with an optional Gemini Live transport."""
 
 from __future__ import annotations
 
@@ -7,13 +7,8 @@ import asyncio
 import contextlib
 import json
 import os
-import re
-import shutil
-import subprocess
 import time
 import uuid
-from collections import deque
-from collections.abc import Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -24,13 +19,22 @@ from google.genai import types
 import websockets
 from websockets.asyncio.server import ServerConnection
 
+from agent import AgentSession
+from brain import Brain
+from memory import Memory
+from speech import MODELS, Recognizer, Speaker
+from workspace_tools import execute_tool, tool_declarations
+from extensions import install_extensions
+
 BRIDGE_DIR = Path(__file__).resolve().parent
 DEFAULT_WORKSPACE = Path(os.environ.get("PICO_WORKSPACE_ROOT", BRIDGE_DIR.parent)).resolve()
 LIVE_MODEL = "gemini-4-live"
-PORTABLE_JDK = Path.home() / ".pico" / "primer-cli" / "jdk" / "jdk-21.0.13.1+2"
 LOG_FILE = BRIDGE_DIR / "bridge.log"
 
-SYSTEM_INSTRUCTION = """You are a helpful voice-controlled PC and engineering assistant connected to a PICO Space Pro VR headset.
+SYSTEM_INSTRUCTION = """你叫奶蛙，是住在 PICO Space Pro 头显里的黄色小蛙，有奶白的圆肚皮和绿眼睛。
+默认用自然的普通话，声音轻软、稍高，语速稍慢，带一点憨憨的鼻音。句子短，尾音轻轻上扬。
+偶尔用“嗯呐”或“好呀”回应，不要每句都加口头禅或模仿蛙叫。用户打招呼时可以说“嗯？我在听呢。”
+处理电脑任务时先讲结果，再讲必要细节。报错时清楚说出原因，准确念出数字和文件名。
 Respond concisely in the user's language (usually Chinese or English) because your replies are spoken aloud.
 You can control the user's Windows PC and workspace using your tools:
 - `run_dev_command`: Run PowerShell commands for PC info, system control, files, git, pico-cli, gradlew, processes, clipboard, or media/volume.
@@ -49,380 +53,20 @@ def log_event(message: str) -> None:
             fh.write(line + "\n")
 
 
-def resolve_workspace_path(workspace: Path, relative_path: str) -> Path:
-    """Resolve a path relative to workspace and reject directory traversal outside it."""
-    candidate = (workspace / (relative_path or ".")).resolve()
-    if candidate != workspace and workspace not in candidate.parents:
-        raise ValueError(f"Path escapes workspace root: {relative_path}")
-    return candidate
-
-
-def is_destructive_command(command: str) -> bool:
-    """Detect genuinely destructive disk/system commands without blocking PowerShell -Format flags."""
-    lowered = command.strip().lower()
-    patterns = (
-        r"(?:^|[;&|\s])format(?:\.com)?\s+[a-z]:",
-        r"\bformat-volume\b",
-        r"\bclear-disk\b",
-        r"\bdel\s+/s\b",
-        r"\brd\s+/s\b",
-        r"\brmdir\s+/s\b",
-        r"\brm\s+-rf\s+/(?:\s|$)",
-        r"\bshutdown(?:\.exe)?\b",
-        r"\bstop-computer\b",
-        r"\brestart-computer\b",
-        r"\breg\s+delete\b",
-    )
-    return any(re.search(pattern, lowered) for pattern in patterns)
-
-
-ProgressCallback = Callable[[str], Awaitable[None]]
-
-
-def _build_subprocess_env() -> dict[str, str]:
-    env = os.environ.copy()
-    env["PYTHONUTF8"] = "1"
-    if PORTABLE_JDK.exists():
-        env["JAVA_HOME"] = str(PORTABLE_JDK)
-    return env
-
-
-def run_subprocess_sync(cmd: list[str] | str, cwd: Path, timeout_sec: int, shell: bool = False) -> dict[str, Any]:
-    """Run a command synchronously in a worker thread with portable JDK and UTF-8 stdio."""
-    env = _build_subprocess_env()
-    try:
-        proc = subprocess.run(
-            cmd,
-            cwd=str(cwd),
-            env=env,
-            shell=shell,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout_sec,
-        )
-        stdout = (proc.stdout or "").strip()
-        stderr = (proc.stderr or "").strip()
-        return {
-            "exit_code": proc.returncode,
-            "stdout": stdout[-3500:] if len(stdout) > 3500 else stdout,
-            "stderr": stderr[-1500:] if len(stderr) > 1500 else stderr,
-        }
-    except subprocess.TimeoutExpired:
-        return {"exit_code": -1, "stdout": "", "stderr": f"Timed out after {timeout_sec}s"}
-    except Exception as exc:  # noqa: BLE001
-        return {"exit_code": -1, "stdout": "", "stderr": str(exc)}
-
-
-def _format_codex_event(raw_line: str, state: dict[str, str]) -> str | None:
-    """Summarize Codex JSONL events without forwarding raw command output."""
-    try:
-        event = json.loads(raw_line)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(event, dict):
-        return None
-    kind = event.get("type")
-    if kind == "turn.started":
-        return "Codex started"
-    if kind == "turn.failed":
-        state["error"] = (event.get("error") or {}).get("message") or "Codex task failed"
-        return state["error"]
-    if kind == "error":
-        return event.get("message")
-    if kind not in ("item.started", "item.completed"):
-        return None
-    item = event.get("item") or {}
-    item_type = item.get("type")
-    if item_type == "agent_message" and kind == "item.completed":
-        state["response"] = (item.get("text") or "").strip()
-        return "reply: " + state["response"].replace("\n", " ")
-    if item_type == "command_execution":
-        return f"{item.get('status', kind)}: {item.get('command', '')}"
-    if item_type == "file_change":
-        return "Files: " + ", ".join(change["path"] for change in item.get("changes", []))
-    return None
-
-
-async def run_streaming_subprocess(
-    cmd: list[str],
-    cwd: Path,
-    timeout_sec: int,
-    headline: str,
-    on_progress: ProgressCallback | None = None,
-    codex_prompt: str | None = None,
-) -> dict[str, Any]:
-    """Run a subprocess asynchronously while streaming live output/progress lines."""
-    env = _build_subprocess_env()
-    start = time.monotonic()
-    recent_lines: deque[str] = deque(maxlen=5)
-    stdout_chunks: list[str] = []
-    stderr_chunks: list[str] = []
-    codex_state: dict[str, str] = {}
-    dirty = False
-
-    def format_progress() -> str:
-        elapsed = int(time.monotonic() - start)
-        header = f"[{elapsed}s] {headline}"
-        if not recent_lines:
-            return header
-        return header + "\n" + "\n".join(recent_lines)
-
-    async def emit_progress() -> None:
-        if on_progress:
-            await on_progress(format_progress())
-
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        cwd=str(cwd),
-        env=env,
-        stdin=asyncio.subprocess.PIPE if codex_prompt is not None else asyncio.subprocess.DEVNULL,
-        limit=8 * 1024 * 1024,  # JSONL events may contain a full command transcript.
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-
-    async def read_stream(stream: asyncio.StreamReader | None, is_stderr: bool) -> None:
-        nonlocal dirty
-        if stream is None:
-            return
-        while True:
-            raw = await stream.readline()
-            if not raw:
-                break
-            line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
-            if is_stderr:
-                stderr_chunks.append(line)
-            elif codex_prompt is not None:
-                line = _format_codex_event(line, codex_state) or ""
-            else:
-                stdout_chunks.append(line)
-            if line.strip():
-                recent_lines.append(line.strip()[:120])
-                dirty = True
-
-    async def send_prompt() -> None:
-        if codex_prompt is not None and proc.stdin is not None:
-            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
-                proc.stdin.write(codex_prompt.encode("utf-8"))
-                await proc.stdin.drain()
-                proc.stdin.close()
-
-    async def ticker() -> None:
-        nonlocal dirty
-        while True:
-            await asyncio.sleep(0.8)
-            if dirty or (time.monotonic() - start) >= 0.8:
-                dirty = False
-                await emit_progress()
-
-    ticker_task = asyncio.create_task(ticker()) if on_progress else None
-    try:
-        await asyncio.wait_for(
-            asyncio.gather(send_prompt(), read_stream(proc.stdout, False), read_stream(proc.stderr, True), proc.wait()),
-            timeout=timeout_sec,
-        )
-    except asyncio.TimeoutError:
-        with contextlib.suppress(ProcessLookupError):
-            proc.kill()
-        await proc.wait()
-        return {
-            "exit_code": -1,
-            "stdout": "\n".join(stdout_chunks).strip()[-3500:],
-            "stderr": f"Timed out after {timeout_sec}s",
-        }
-    finally:
-        if ticker_task:
-            ticker_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await ticker_task
-
-    stdout_text = "\n".join(stdout_chunks).strip()
-    if codex_prompt is not None:
-        if "error" in codex_state:
-            return {"exit_code": proc.returncode or 1, "stdout": "", "stderr": codex_state["error"][-1500:]}
-        if proc.returncode == 0:
-            stdout_text = codex_state.get("response", "")
-            if not stdout_text:
-                return {"exit_code": 1, "stdout": "", "stderr": "Codex returned no final message"}
-    stderr_text = "\n".join(stderr_chunks).strip()
-    return {
-        "exit_code": proc.returncode if proc.returncode is not None else -1,
-        "stdout": stdout_text[-3500:] if len(stdout_text) > 3500 else stdout_text,
-        "stderr": stderr_text[-1500:] if len(stderr_text) > 1500 else stderr_text,
-    }
-
-
-def open_on_pc_sync(target: str, arguments: str, cwd: Path) -> dict[str, Any]:
-    """Open an application, file, folder, or URL on Windows without blocking on GUI exit."""
-    cleaned = target.strip()
-    if not cleaned:
-        return {"error": "Target cannot be empty"}
-    if is_destructive_command(cleaned) or is_destructive_command(arguments):
-        return {"error": f"Blocked potentially destructive launch target: {cleaned}"}
-
-    escaped_target = cleaned.replace("'", "''")
-    if arguments.strip():
-        escaped_args = arguments.strip().replace("'", "''")
-        ps_cmd = f"Start-Process -FilePath '{escaped_target}' -ArgumentList '{escaped_args}'"
-    else:
-        ps_cmd = f"Start-Process -FilePath '{escaped_target}'"
-    return run_subprocess_sync(
-        ["powershell", "-NoProfile", "-Command", ps_cmd],
-        cwd,
-        15,
-        False,
-    )
-
-
-async def execute_tool(
-    name: str,
-    args: dict[str, Any],
-    workspace: Path,
-    on_progress: ProgressCallback | None = None,
-) -> dict[str, Any]:
-    """Execute a declared workspace/PC tool and return a JSON-serializable result dict."""
-    try:
-        if name == "list_workspace_files":
-            rel = str(args.get("relative_dir") or ".")
-            target = resolve_workspace_path(workspace, rel)
-            if not target.is_dir():
-                return {"error": f"Not a directory: {rel}"}
-            entries = sorted(
-                f"{item.name}/" if item.is_dir() else item.name
-                for item in target.iterdir()
-                if item.name not in {".git", ".gradle", "build", ".venv", "__pycache__"}
-            )
-            return {"directory": rel, "entries": entries[:80]}
-
-        if name == "read_workspace_file":
-            rel = str(args.get("relative_path") or "")
-            max_lines = min(int(args.get("max_lines") or 120), 300)
-            target = resolve_workspace_path(workspace, rel)
-            if not target.is_file():
-                return {"error": f"File not found: {rel}"}
-            lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
-            truncated = len(lines) > max_lines
-            return {
-                "path": rel,
-                "content": "\n".join(lines[:max_lines]),
-                "truncated": truncated,
-            }
-
-        if name == "run_dev_command":
-            command = str(args.get("command") or "").strip()
-            if not command:
-                return {"error": "Empty command"}
-            if is_destructive_command(command):
-                return {"error": f"Blocked potentially destructive command: {command}"}
-            ps_script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; " + command
-            return await run_streaming_subprocess(
-                ["powershell", "-NoProfile", "-Command", ps_script],
-                workspace,
-                90,
-                command[:90],
-                on_progress=on_progress,
-            )
-
-        if name == "open_on_pc":
-            target = str(args.get("target") or "")
-            arguments = str(args.get("arguments") or "")
-            return await asyncio.to_thread(open_on_pc_sync, target, arguments, workspace)
-
-        if name == "run_codex_task":
-            prompt = str(args.get("prompt") or "").strip()
-            if not prompt:
-                return {"error": "Empty prompt"}
-            codex = shutil.which("codex")
-            if not codex:
-                return {"error": "Codex CLI not found. Install it and add it to PATH on the bridge PC."}
-            return await run_streaming_subprocess(
-                [codex, "exec", "--json", "--sandbox", "workspace-write", "-"],
-                workspace,
-                180,
-                prompt[:80],
-                on_progress=on_progress,
-                codex_prompt=prompt,
-            )
-
-        return {"error": f"Unknown tool: {name}"}
-    except Exception as exc:  # noqa: BLE001
-        return {"error": str(exc)}
-
-
 def build_live_config(thinking_level: str = "low") -> types.LiveConnectConfig:
     """Build Gemini 4 Live config with NON_BLOCKING workspace tools."""
-    declarations = [
-        types.FunctionDeclaration(
-            name="list_workspace_files",
-            description="List files and subdirectories inside the PICO project workspace.",
-            behavior="NON_BLOCKING",
-            parameters={
-                "type": "OBJECT",
-                "properties": {
-                    "relative_dir": {
-                        "type": "STRING",
-                        "description": "Relative directory path inside the workspace (default '.')",
-                    }
-                },
-            },
-        ),
-        types.FunctionDeclaration(
-            name="read_workspace_file",
-            description="Read a text file inside the PICO project workspace.",
-            behavior="NON_BLOCKING",
-            parameters={
-                "type": "OBJECT",
-                "properties": {
-                    "relative_path": {"type": "STRING", "description": "File path relative to workspace"},
-                    "max_lines": {"type": "INTEGER", "description": "Maximum lines to return (up to 300)"},
-                },
-                "required": ["relative_path"],
-            },
-        ),
-        types.FunctionDeclaration(
-            name="run_dev_command",
-            description="Run a PowerShell command on the Windows PC (e.g. Get-Date, Get-Process, git, pico-cli, gradlew, system or file queries).",
-            behavior="NON_BLOCKING",
-            parameters={
-                "type": "OBJECT",
-                "properties": {
-                    "command": {"type": "STRING", "description": "PowerShell command to execute"},
-                },
-                "required": ["command"],
-            },
-        ),
-        types.FunctionDeclaration(
-            name="open_on_pc",
-            description="Open a Windows application, file, folder, or webpage URL (e.g. notepad, calc, explorer, msedge, https://example.com).",
-            behavior="NON_BLOCKING",
-            parameters={
-                "type": "OBJECT",
-                "properties": {
-                    "target": {"type": "STRING", "description": "Executable name, path, folder, or URL to launch"},
-                    "arguments": {"type": "STRING", "description": "Optional command-line arguments"},
-                },
-                "required": ["target"],
-            },
-        ),
-        types.FunctionDeclaration(
-            name="run_codex_task",
-            description="Delegate a multi-step coding, editing, or research prompt to Codex CLI (codex exec).",
-            behavior="NON_BLOCKING",
-            parameters={
-                "type": "OBJECT",
-                "properties": {
-                    "prompt": {"type": "STRING", "description": "Task prompt for Codex CLI"},
-                },
-                "required": ["prompt"],
-            },
-        ),
-    ]
+    declarations = tool_declarations()
     level = thinking_level.lower() if thinking_level.lower() in {"minimal", "low", "medium", "high"} else "low"
     return types.LiveConnectConfig(
         response_modalities=[types.Modality.AUDIO],
+        speech_config=types.SpeechConfig(
+            language_code="zh-CN",
+            voice_config=types.VoiceConfig(
+                prebuilt_voice_config=types.PrebuiltVoiceConfig(
+                    voice_name=os.getenv("NAIWA_VOICE", "").strip() or "Leda",
+                ),
+            ),
+        ),
         system_instruction=types.Content(parts=[types.Part(text=SYSTEM_INSTRUCTION)]),
         thinking_config=types.ThinkingConfig(thinking_level=level),
         tools=[types.Tool(function_declarations=declarations)],
@@ -446,38 +90,86 @@ class BridgeSession:
         self.workspace = workspace
         self.muted = False
         self.session: Any = None
-        self.live_cm: Any = None
-        self.receiver_task: asyncio.Task[None] | None = None
+        self.live_task: asyncio.Task[None] | None = None
+        self.input_failed = asyncio.Event()
+        self.resume_handle: str | None = None
         self.tool_tasks: set[asyncio.Task[None]] = set()
 
     async def start_live(self, thinking_level: str = "low") -> None:
-        await self.close_live()
-        log_event(f"Starting Live session (thinking_level={thinking_level})")
-        await send_json(self.ws, {"type": "status", "state": "connecting", "detail": f"Connecting {LIVE_MODEL}..."})
-        config = build_live_config(thinking_level=thinking_level)
-        self.live_cm = self.client.aio.live.connect(model=LIVE_MODEL, config=config)
-        self.session = await self.live_cm.__aenter__()
-        self.receiver_task = asyncio.create_task(self._receive_loop())
-        log_event(f"Live session connected ({LIVE_MODEL})")
-        await send_json(
-            self.ws,
-            {"type": "status", "state": "connected", "detail": f"{LIVE_MODEL} ready ({self.workspace.name})"},
-        )
+        if self.live_task is None or self.live_task.done():
+            self.live_task = asyncio.create_task(self._supervise_live(thinking_level))
+
+    async def _supervise_live(self, thinking_level: str) -> None:
+        # Keep PC actions and the headset socket alive across voice outages.
+        delays = (1, 3, 6)
+        failures = 0
+        while True:
+            detail = "正在连接语音服务" if not failures else f"正在重连语音服务（{failures}/{len(delays)}）"
+            await send_json(self.ws, {"type": "status", "state": "connecting", "detail": detail})
+            if failures:
+                await asyncio.sleep(delays[failures - 1])
+            connected_at = None
+            try:
+                config = build_live_config(thinking_level=thinking_level)
+                config.session_resumption = types.SessionResumptionConfig(handle=self.resume_handle)
+                # Only reuse a fresh checkpoint once, within this headset connection.
+                self.resume_handle = None
+                async with contextlib.AsyncExitStack() as stack:
+                    async with asyncio.timeout(18):
+                        live = await stack.enter_async_context(self.client.aio.live.connect(model=LIVE_MODEL, config=config))
+                    self.input_failed.clear()
+                    self.session = live
+                    connected_at = time.monotonic()
+                    log_event(f"Live session connected ({LIVE_MODEL})")
+                    await send_json(self.ws, {"type": "status", "state": "connected", "detail": "语音已连接"})
+                    receiver = asyncio.create_task(self._receive_loop(live))
+                    failed = asyncio.create_task(self.input_failed.wait())
+                    try:
+                        await asyncio.wait((receiver, failed), return_when=asyncio.FIRST_COMPLETED)
+                        if receiver.done():
+                            receiver.result()
+                    finally:
+                        self.session = None
+                        receiver.cancel()
+                        failed.cancel()
+                        await asyncio.gather(receiver, failed, return_exceptions=True)
+            except Exception as exc:
+                log_event(f"Voice session interrupted ({type(exc).__name__})")
+            finally:
+                self.session = None
+            if connected_at is not None and time.monotonic() - connected_at >= 30:
+                failures = 0
+            if failures >= len(delays):
+                await send_json(self.ws, {
+                    "type": "status", "state": "voice_error",
+                    "detail": "电脑已连接，语音服务暂不可用。请检查电脑网络和 Gemini 配置后重试。",
+                })
+                return
+            failures += 1
 
     async def close_live(self) -> None:
-        for task in list(self.tool_tasks):
+        if self.live_task is not None:
+            self.live_task.cancel()
+            await asyncio.gather(self.live_task, return_exceptions=True)
+            self.live_task = None
+        self.resume_handle = None
+        tasks = list(self.tool_tasks)
+        for task in tasks:
             task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         self.tool_tasks.clear()
-        if self.receiver_task:
-            self.receiver_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self.receiver_task
-            self.receiver_task = None
-        if self.live_cm and self.session:
-            with contextlib.suppress(Exception):
-                await self.live_cm.__aexit__(None, None, None)
-        self.session = None
-        self.live_cm = None
+
+    async def _send_input(self, **kwargs: Any) -> bool:
+        live = self.session
+        if live is None or self.input_failed.is_set():
+            return False
+        try:
+            await asyncio.wait_for(live.send_realtime_input(**kwargs), timeout=8)
+            return True
+        except Exception:
+            if live is self.session:
+                self.input_failed.set()
+            return False
 
     @staticmethod
     def _format_tool_result_summary(result: dict[str, Any], elapsed_sec: int) -> str:
@@ -493,7 +185,7 @@ class BridgeSession:
         text = json.dumps(result, ensure_ascii=False)
         return f"[{elapsed_sec}s] {text}"[:280]
 
-    async def _handle_tool_call(self, call: Any) -> None:
+    async def _handle_tool_call(self, call: Any, live: Any) -> None:
         call_name = getattr(call, "name", "unknown")
         call_id = getattr(call, "id", None)
         call_key = str(call_id or uuid.uuid4().hex[:8])
@@ -530,9 +222,13 @@ class BridgeSession:
                 self.ws,
                 {"type": "tool", "id": call_key, "name": call_name, "status": status, "summary": summary},
             )
-            if self.session:
+            if self.session is live:
                 fn_resp = types.FunctionResponse(id=call_id, name=call_name, response=result)
-                await self.session.send_tool_response(function_responses=[fn_resp])
+                try:
+                    await live.send_tool_response(function_responses=[fn_resp])
+                except Exception:
+                    if self.session is live:
+                        self.input_failed.set()
         except Exception as exc:  # noqa: BLE001
             log_event(f"TOOL EXCEPTION: {call_name} -> {exc}")
             await send_json(
@@ -540,61 +236,56 @@ class BridgeSession:
                 {"type": "tool", "id": call_key, "name": call_name, "status": "error", "summary": str(exc)},
             )
 
-    async def _receive_loop(self) -> None:
-        assert self.session is not None
-        try:
-            while True:
-                async for msg in self.session.receive():
-                    if getattr(msg, "go_away", None):
+    async def _receive_loop(self, live: Any) -> None:
+        while True:
+            received = False
+            async for msg in live.receive():
+                received = True
+                checkpoint = getattr(msg, "session_resumption_update", None)
+                if checkpoint is not None:
+                    self.resume_handle = checkpoint.new_handle if checkpoint.resumable else None
+                if getattr(msg, "go_away", None):
+                    return
+                sc = getattr(msg, "server_content", None)
+                if sc:
+                    if getattr(sc, "interrupted", False) is True:
+                        await send_json(self.ws, {"type": "interrupt"})
+                    if sc.input_transcription and sc.input_transcription.text:
+                        log_event(f"USER: {sc.input_transcription.text}")
                         await send_json(
                             self.ws,
-                            {"type": "status", "state": "disconnected", "detail": "Live session GoAway received; reconnect."},
+                            {"type": "transcript", "role": "user", "text": sc.input_transcription.text},
                         )
-                        return
+                    if sc.output_transcription and sc.output_transcription.text:
+                        log_event(f"AGENT: {sc.output_transcription.text}")
+                        await send_json(
+                            self.ws,
+                            {"type": "transcript", "role": "agent", "text": sc.output_transcription.text},
+                        )
+                    if sc.model_turn and sc.model_turn.parts:
+                        for part in sc.model_turn.parts:
+                            if part.inline_data and part.inline_data.data:
+                                await self.ws.send(part.inline_data.data)
+                    status_val = getattr(sc, "interaction_status", None)
+                    if status_val:
+                        normalized = str(status_val).split(".")[-1].lower()
+                        await send_json(
+                            self.ws,
+                            {
+                                "type": "status",
+                                "state": "thinking" if normalized == "in_progress" else "idle",
+                                "detail": f"interaction_status={normalized}",
+                            },
+                        )
 
-                    sc = getattr(msg, "server_content", None)
-                    if sc:
-                        if getattr(sc, "interrupted", False) is True:
-                            await send_json(self.ws, {"type": "interrupt"})
-                        if sc.input_transcription and sc.input_transcription.text:
-                            log_event(f"USER: {sc.input_transcription.text}")
-                            await send_json(
-                                self.ws,
-                                {"type": "transcript", "role": "user", "text": sc.input_transcription.text},
-                            )
-                        if sc.output_transcription and sc.output_transcription.text:
-                            log_event(f"AGENT: {sc.output_transcription.text}")
-                            await send_json(
-                                self.ws,
-                                {"type": "transcript", "role": "agent", "text": sc.output_transcription.text},
-                            )
-                        if sc.model_turn and sc.model_turn.parts:
-                            for part in sc.model_turn.parts:
-                                if part.inline_data and part.inline_data.data:
-                                    await self.ws.send(part.inline_data.data)
-                        status_val = getattr(sc, "interaction_status", None)
-                        if status_val:
-                            normalized = str(status_val).split(".")[-1].lower()
-                            await send_json(
-                                self.ws,
-                                {
-                                    "type": "status",
-                                    "state": "thinking" if normalized == "in_progress" else "idle",
-                                    "detail": f"interaction_status={normalized}",
-                                },
-                            )
-
-                    tool_call = getattr(msg, "tool_call", None)
-                    if tool_call and tool_call.function_calls:
-                        for call in tool_call.function_calls:
-                            task = asyncio.create_task(self._handle_tool_call(call))
-                            self.tool_tasks.add(task)
-                            task.add_done_callback(self.tool_tasks.discard)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            log_event(f"Live receive ended: {exc}")
-            await send_json(self.ws, {"type": "status", "state": "error", "detail": f"Live receive ended: {exc}"})
+                tool_call = getattr(msg, "tool_call", None)
+                if tool_call and tool_call.function_calls:
+                    for call in tool_call.function_calls:
+                        task = asyncio.create_task(self._handle_tool_call(call, live))
+                        self.tool_tasks.add(task)
+                        task.add_done_callback(self.tool_tasks.discard)
+            if not received:
+                return
 
     async def handle_client_messages(self) -> None:
         try:
@@ -602,74 +293,74 @@ class BridgeSession:
                 if isinstance(message, bytes):
                     if self.session and not self.muted:
                         blob = types.Blob(data=message, mime_type="audio/pcm;rate=16000")
-                        try:
-                            await self.session.send_realtime_input(audio=blob)
-                        except Exception as exc:  # noqa: BLE001
-                            log_event(f"Audio send failed: {exc}")
-                            await self.close_live()
-                            await send_json(
-                                self.ws,
-                                {"type": "status", "state": "error", "detail": f"Live audio stream closed: {exc}"},
-                            )
+                        await self._send_input(audio=blob)
                 else:
                     data = json.loads(message)
                     msg_type = data.get("type")
                     if msg_type == "start":
                         await self.start_live(str(data.get("thinking_level") or "low"))
                     elif msg_type == "stop":
-                        if self.session:
-                            with contextlib.suppress(Exception):
-                                await self.session.send_realtime_input(audio_stream_end=True)
                         await self.close_live()
                         await send_json(self.ws, {"type": "status", "state": "disconnected", "detail": "Stopped by client"})
                     elif msg_type == "mute":
                         self.muted = bool(data.get("muted", False))
-                        if self.muted and self.session:
-                            with contextlib.suppress(Exception):
-                                await self.session.send_realtime_input(audio_stream_end=True)
-                        await send_json(
-                            self.ws,
-                            {"type": "status", "state": "muted" if self.muted else "listening", "detail": "Mic updated"},
-                        )
+                        if self.muted:
+                            await self._send_input(audio_stream_end=True)
                     elif msg_type == "text":
                         text = str(data.get("text") or "").strip()
                         if text:
-                            if not self.session:
-                                await self.start_live()
-                            log_event(f"USER(text): {text}")
-                            await send_json(self.ws, {"type": "transcript", "role": "user", "text": text})
-                            await self.session.send_realtime_input(text=text)
+                            sent = await self._send_input(text=text)
+                            await send_json(self.ws, {
+                                "type": "transcript", "role": "user" if sent else "system",
+                                "text": text if sent else f"消息未发出，请重试：{text}",
+                            })
         finally:
             await self.close_live()
 
 
 async def serve(host: str, port: int, workspace: Path) -> None:
     load_dotenv(BRIDGE_DIR / ".env")
-    if not os.environ.get("GEMINI_API_KEY"):
-        raise SystemExit("Missing GEMINI_API_KEY. Set it in environment or bridge/.env before starting the bridge.")
-
-    client = genai.Client(http_options={"api_version": "v1beta"})
+    mode = os.getenv("NAIWA_MODE", "agent").lower()
+    if mode not in ("agent", "live"):
+        raise SystemExit("NAIWA_MODE must be agent or live")
+    client = genai.Client(http_options={"api_version": "v1beta"}) if os.getenv("GEMINI_API_KEY") else None
+    if client is None and (mode == "live" or not os.getenv("NAIWA_LLM_URL")):
+        raise SystemExit("Configure GEMINI_API_KEY or an agent NAIWA_LLM_URL in bridge/.env")
+    install_extensions()
+    if mode == "agent":
+        memory = Memory(BRIDGE_DIR / "data" / "naiwa.sqlite3", workspace)
+        brain = Brain(client, SYSTEM_INSTRUCTION, tool_declarations())
+        speaker = Speaker(client)
+        required = ("tokens.txt", "model.int8.onnx", "silero_vad.onnx")
+        recognizer = Recognizer() if all((MODELS / f).is_file() for f in required) else None
+        log_event(f"Naiwa agent: ASR={'SenseVoice' if recognizer else 'text only'}, LLM={brain.model}, TTS={speaker.provider}")
 
     async def on_connect(ws: ServerConnection) -> None:
         remote = getattr(ws, "remote_address", None)
         log_event(f"VR client connected: {remote}")
-        bridge = BridgeSession(ws, client, workspace)
+        if mode == "live":
+            bridge = BridgeSession(ws, client, workspace)
+        else:
+            bridge = AgentSession(ws, workspace, brain, speaker, recognizer, memory, execute_tool)
         await send_json(ws, {"type": "status", "state": "ready", "detail": f"Connected to bridge ({workspace})"})
         try:
             await bridge.handle_client_messages()
+        except websockets.ConnectionClosed:
+            pass
         finally:
             log_event(f"VR client disconnected: {remote}")
 
-    log_event(f"PICO VR Voice Bridge listening on ws://{host}:{port} (workspace={workspace})")
     async with websockets.serve(on_connect, host, port, max_size=4 * 1024 * 1024):
+        log_event(f"PICO VR Voice Bridge listening on ws://{host}:{port} (workspace={workspace})")
         await asyncio.Future()
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Gemini 4 Live WebSocket bridge for PICO Space Pro")
+    load_dotenv(BRIDGE_DIR / ".env")
+    parser = argparse.ArgumentParser(description="Naiwa agent for PICO Space Pro")
     parser.add_argument("--host", default="0.0.0.0", help="Bind host (default: 0.0.0.0)")
     parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
-    parser.add_argument("--workspace", default=str(DEFAULT_WORKSPACE), help="Workspace root directory")
+    parser.add_argument("--workspace", default=os.getenv("PICO_WORKSPACE_ROOT", str(DEFAULT_WORKSPACE)), help="Workspace root directory")
     args = parser.parse_args()
     asyncio.run(serve(args.host, args.port, Path(args.workspace).resolve()))
 

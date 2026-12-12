@@ -32,10 +32,10 @@ class VoiceAudioEngine {
     }
 
     @SuppressLint("MissingPermission")
-    fun start(onMicChunk: (ByteArray) -> Unit, onError: (String) -> Unit) {
+    fun start(audioInput: Boolean = true, onMicChunk: (ByteArray) -> Unit, onError: (String) -> Unit) {
         stop()
         if (!initPlayback(onError)) return
-        if (!initCapture(onMicChunk, onError)) {
+        if (audioInput && !initCapture(onMicChunk, onError)) {
             releasePlayback()
         }
     }

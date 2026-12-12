@@ -2,11 +2,64 @@
 
 import asyncio
 import sys
+import json
+from types import SimpleNamespace
 from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import server
+import workspace_tools
+
+
+class VoiceRecoveryTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.client = MagicMock()
+        self.ws = AsyncMock()
+        self.bridge = server.BridgeSession(self.ws, self.client, Path.cwd())
+        self.addAsyncCleanup(self.bridge.close_live)
+
+    def states(self):
+        return [json.loads(call.args[0])["state"] for call in self.ws.send.await_args_list]
+
+    async def test_voice_failure_is_bounded_and_can_restart(self):
+        self.client.aio.live.connect.return_value.__aenter__.side_effect = OSError("offline")
+        with patch("server.asyncio.sleep", new_callable=AsyncMock):
+            await self.bridge.start_live()
+            await self.bridge.live_task
+            self.assertEqual(4, self.client.aio.live.connect.call_count)
+            self.assertEqual("voice_error", self.states()[-1])
+            self.assertNotIn("disconnected", self.states())
+            await self.bridge.start_live()
+            await self.bridge.live_task
+            self.assertEqual(8, self.client.aio.live.connect.call_count)
+
+    async def test_goaway_reconnects_without_cancelling_pc_work(self):
+        online = asyncio.Event()
+        async def expired():
+            yield SimpleNamespace(session_resumption_update=SimpleNamespace(resumable=True, new_handle="example"))
+            yield SimpleNamespace(go_away=True)
+
+        async def working():
+            online.set()
+            await asyncio.Future()
+            yield None
+
+        first, second = MagicMock(), MagicMock()
+        first.__aenter__.return_value.receive = expired
+        second.__aenter__.return_value.receive = working
+        self.client.aio.live.connect.side_effect = [first, second]
+        job = asyncio.create_task(asyncio.Event().wait())
+        self.bridge.tool_tasks.add(job)
+        await self.bridge.start_live()
+        await asyncio.wait_for(online.wait(), 4)
+        self.assertFalse(job.done())
+        self.assertEqual("example", self.client.aio.live.connect.call_args.kwargs["config"].session_resumption.handle)
+        self.assertEqual(["connecting", "connected", "connecting", "connected"], self.states())
+        await self.bridge.close_live()
+        self.assertTrue(job.cancelled())
+        self.assertIsNone(self.bridge.session)
+        second.__aexit__.assert_awaited_once()
 
 
 class BridgeHelpersTest(unittest.TestCase):
@@ -15,14 +68,22 @@ class BridgeHelpersTest(unittest.TestCase):
 
     def test_resolve_workspace_path_blocks_escape(self) -> None:
         with self.assertRaises(ValueError):
-            server.resolve_workspace_path(self.workspace, "../../Windows/System32")
+            workspace_tools.resolve_workspace_path(self.workspace, "../../Windows/System32")
+
+    def test_naiwa_voice(self) -> None:
+        for setting, expected in [("", "Leda"), (" Kore ", "Kore")]:
+            with patch.dict("os.environ", {"NAIWA_VOICE": setting}):
+                config = server.build_live_config()
+                self.assertIn("奶蛙", config.system_instruction.parts[0].text)
+                self.assertEqual("zh-CN", config.speech_config.language_code)
+                self.assertEqual(expected, config.speech_config.voice_config.prebuilt_voice_config.voice_name)
 
     def test_codex_dispatch(self) -> None:
         config = server.build_live_config()
         names = [fn.name for fn in config.tools[0].function_declarations]
         self.assertIn("run_codex_task", names)
-        with patch("server.shutil.which", return_value="codex.exe"), patch("server.run_streaming_subprocess") as run:
-            asyncio.run(server.execute_tool("run_codex_task", {"prompt": "修复测试"}, self.workspace))
+        with patch("workspace_tools.shutil.which", return_value="codex.exe"), patch("workspace_tools.run_streaming_subprocess") as run:
+            asyncio.run(workspace_tools.execute_tool("run_codex_task", {"prompt": "修复测试"}, self.workspace))
             run.assert_awaited_once_with(
                 ["codex.exe", "exec", "--json", "--sandbox", "workspace-write", "-"],
                 self.workspace, 180, "修复测试", on_progress=None, codex_prompt="修复测试",
@@ -35,7 +96,7 @@ prompt = sys.stdin.buffer.read().decode('utf-8')
 for text in ['initial', prompt]:
     print(json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': text}}))
 """
-        result = asyncio.run(server.run_streaming_subprocess(
+        result = asyncio.run(workspace_tools.run_streaming_subprocess(
             [sys.executable, "-c", script], self.workspace, 10, "test", codex_prompt="--检查\n测试"
         ))
         self.assertEqual({"exit_code": 0, "stdout": "--检查\n测试", "stderr": ""}, result)
@@ -43,27 +104,27 @@ for text in ['initial', prompt]:
     def test_codex_progress_and_failure(self) -> None:
         state = {}
         line = '{"type":"item.started","item":{"type":"command_execution","command":"git status"}}'
-        self.assertIn("git status", server._format_codex_event(line, state))
-        server._format_codex_event('{"type":"turn.failed","error":{"message":"login required"}}', state)
+        self.assertIn("git status", workspace_tools._format_codex_event(line, state))
+        workspace_tools._format_codex_event('{"type":"turn.failed","error":{"message":"login required"}}', state)
         self.assertEqual("login required", state["error"])
 
     def test_list_workspace_files_returns_root_entries(self) -> None:
-        result = asyncio.run(server.execute_tool("list_workspace_files", {"relative_dir": "."}, self.workspace))
+        result = asyncio.run(workspace_tools.execute_tool("list_workspace_files", {"relative_dir": "."}, self.workspace))
         self.assertIn("entries", result)
         self.assertIn("AGENTS.md", result["entries"])
 
     def test_run_dev_command_blocks_destructive_pattern(self) -> None:
-        result = asyncio.run(server.execute_tool("run_dev_command", {"command": "shutdown /s /t 0"}, self.workspace))
+        result = asyncio.run(workspace_tools.execute_tool("run_dev_command", {"command": "shutdown /s /t 0"}, self.workspace))
         self.assertIn("error", result)
 
     def test_run_dev_command_allows_powershell_format_flags(self) -> None:
         result = asyncio.run(
-            server.execute_tool("run_dev_command", {"command": "Get-Date -Format 'yyyy-MM-dd'"}, self.workspace)
+            workspace_tools.execute_tool("run_dev_command", {"command": "Get-Date -Format 'yyyy-MM-dd'"}, self.workspace)
         )
         self.assertEqual(0, result.get("exit_code"))
         self.assertRegex(result.get("stdout", ""), r"^\d{4}-\d{2}-\d{2}$")
-        self.assertTrue(server.is_destructive_command("format c: /fs:ntfs"))
-        self.assertFalse(server.is_destructive_command("pico-cli device list --format json"))
+        self.assertTrue(workspace_tools.is_destructive_command("format c: /fs:ntfs"))
+        self.assertFalse(workspace_tools.is_destructive_command("pico-cli device list --format json"))
 
     def test_streaming_progress_callback_receives_updates(self) -> None:
         updates: list[str] = []
@@ -72,7 +133,7 @@ for text in ['initial', prompt]:
             updates.append(msg)
 
         result = asyncio.run(
-            server.execute_tool(
+            workspace_tools.execute_tool(
                 "run_dev_command",
                 {"command": "Write-Output 'step1'; Start-Sleep -Milliseconds 900; Write-Output 'step2'"},
                 self.workspace,

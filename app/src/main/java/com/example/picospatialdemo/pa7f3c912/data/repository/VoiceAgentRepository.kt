@@ -9,6 +9,8 @@ interface VoiceAgentRepository {
 
     fun connect(serverAddress: String)
 
+    fun retryVoice()
+
     fun disconnect()
 
     fun setMuted(muted: Boolean)

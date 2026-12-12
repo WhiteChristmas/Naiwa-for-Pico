@@ -35,12 +35,16 @@ google-services.json
 
 # PC Bridge local environment
 bridge/.venv/
+bridge/models/
+bridge/data/
 bridge/.env
 bridge/__pycache__/
 *.pyc
 
 # Downloaded 3D character asset (keep local, do not redistribute to public Git)
 app/src/main/assets/gemini_avatar.glb
+app/src/main/assets/naiwa-refined.glb
+app/src/main/assets/nailong-laugh.mp3
 
 # >>> pico-cli managed: do not edit >>>
 /.agents/skills/pico-spatial-app-designer/

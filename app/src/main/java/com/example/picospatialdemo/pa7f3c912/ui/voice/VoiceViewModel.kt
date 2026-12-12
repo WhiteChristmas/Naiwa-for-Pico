@@ -6,10 +6,13 @@ import androidx.lifecycle.viewModelScope
 import com.example.picospatialdemo.pa7f3c912.data.repository.BridgeVoiceRepository
 import com.example.picospatialdemo.pa7f3c912.data.repository.VoiceAgentRepository
 import com.example.picospatialdemo.pa7f3c912.domain.model.ConnectionPhase
+import com.example.picospatialdemo.pa7f3c912.domain.model.PetMood
 import com.example.picospatialdemo.pa7f3c912.domain.model.SpeakerRole
 import com.example.picospatialdemo.pa7f3c912.domain.model.ToolActivity
 import com.example.picospatialdemo.pa7f3c912.domain.model.TranscriptMessage
 import com.example.picospatialdemo.pa7f3c912.domain.model.VoiceBridgeEvent
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,6 +27,10 @@ class VoiceViewModel(
     val uiState: StateFlow<VoiceUiState> = _uiState.asStateFlow()
 
     private var nextMessageId = 1L
+
+    private var connectionRequested = false
+    private var reconnect: Job? = null
+    private var attempts = 0
 
     init {
         viewModelScope.launch {
@@ -49,15 +56,27 @@ class VoiceViewModel(
                     _uiState.update {
                         it.copy(
                             phase = ConnectionPhase.ERROR,
-                            statusDetail = "Microphone permission required before connecting.",
+                            statusDetail = "请先允许奶蛙使用麦克风。",
                         )
                     }
                     return
                 }
+                reconnect?.cancel()
+                connectionRequested = true
+                attempts = 0
                 repository.connect(state.serverAddress)
             }
 
+            Event.RetryVoiceClicked -> {
+                if (_uiState.value.phase == ConnectionPhase.VOICE_ERROR) {
+                    _uiState.update { it.copy(phase = ConnectionPhase.VOICE_CONNECTING, statusDetail = "正在重连语音服务") }
+                    repository.retryVoice()
+                }
+            }
+
             Event.DisconnectClicked -> {
+                connectionRequested = false
+                reconnect?.cancel()
                 repository.disconnect()
             }
 
@@ -88,13 +107,46 @@ class VoiceViewModel(
     private fun handleBridgeEvent(event: VoiceBridgeEvent) {
         when (event) {
             is VoiceBridgeEvent.Status -> {
+                val lost = event.phase == ConnectionPhase.DISCONNECTED || event.phase == ConnectionPhase.ERROR
+                val retry = lost && connectionRequested && attempts < 3
+                if (event.phase == ConnectionPhase.CONNECTED || event.phase == ConnectionPhase.VOICE_ERROR) {
+                    attempts = 0
+                    reconnect?.cancel()
+                }
+                if (retry) {
+                    val waitMs = listOf(1000L, 3000L, 6000L)[attempts++]
+                    reconnect?.cancel()
+                    reconnect = viewModelScope.launch {
+                        delay(waitMs)
+                        if (connectionRequested) repository.connect(_uiState.value.serverAddress)
+                    }
+                }
                 _uiState.update {
                     it.copy(
-                        phase = event.phase,
-                        statusDetail = event.detail.ifBlank { it.statusDetail },
+                        phase = if (retry) ConnectionPhase.CONNECTING else event.phase,
+                        statusDetail = if (retry) "正在重连电脑（$attempts/3）" else event.detail.ifBlank { it.statusDetail },
+                        localAgent = !lost && it.localAgent,
+                        audioInput = lost || it.audioInput,
+                        mood = if (event.agentBusy) PetMood.THINKING else PetMood.IDLE,
                         agentBusy = event.agentBusy,
+                        toolActivities = if (event.phase == ConnectionPhase.DISCONNECTED ||
+                            event.phase == ConnectionPhase.ERROR
+                        ) {
+                            it.toolActivities.map { tool ->
+                                if (tool.status == "running") tool.copy(status = "unknown") else tool
+                            }
+                        } else it.toolActivities,
                     )
                 }
+            }
+
+            is VoiceBridgeEvent.AgentReady -> {
+                _uiState.update { it.copy(localAgent = true, audioInput = event.audioInput) }
+            }
+
+            is VoiceBridgeEvent.Pet -> {
+                val busy = event.mood in setOf(PetMood.RECOGNIZING, PetMood.THINKING, PetMood.WORKING)
+                _uiState.update { it.copy(mood = event.mood, agentBusy = busy) }
             }
 
             is VoiceBridgeEvent.Transcript -> {
@@ -157,6 +209,7 @@ class VoiceViewModel(
     private fun nextId(): Long = nextMessageId++
 
     override fun onCleared() {
+        reconnect?.cancel()
         repository.release()
         super.onCleared()
     }

@@ -4,6 +4,8 @@ package com.example.picospatialdemo.pa7f3c912.domain.model
 enum class ConnectionPhase {
     DISCONNECTED,
     CONNECTING,
+    VOICE_CONNECTING,
+    VOICE_ERROR,
     CONNECTED,
     ERROR,
 }
@@ -31,10 +33,22 @@ data class ToolActivity(
     val callId: String = "",
 )
 
+enum class PetMood {
+    IDLE, LISTENING, RECOGNIZING, THINKING, WORKING, HAPPY, SPEAKING, ERROR;
+
+    companion object {
+        fun fromWire(value: String) = entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: IDLE
+    }
+}
+
 /** Events emitted by [com.example.picospatialdemo.pa7f3c912.data.repository.VoiceAgentRepository]. */
 sealed interface VoiceBridgeEvent {
     data class Status(val phase: ConnectionPhase, val detail: String, val agentBusy: Boolean = false) :
         VoiceBridgeEvent
+
+    data class Pet(val mood: PetMood) : VoiceBridgeEvent
+
+    data class AgentReady(val audioInput: Boolean) : VoiceBridgeEvent
 
     data class Transcript(val role: SpeakerRole, val text: String) : VoiceBridgeEvent
 

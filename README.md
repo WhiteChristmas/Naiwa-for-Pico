@@ -6,7 +6,7 @@ A native **PICO Spatial SDK** (`Android / Kotlin` + `SpatialUI`) voice-agent cli
 - **Native SpatialUI Window (`1080×640` dp `DefaultWindowContainer`):** Built entirely with `com.pico.spatial.ui.design.*` and `PicoTheme` (no Material/Material3).
 - **Bidirectional Voice Streaming:** Captures `16 kHz` mono PCM (`AudioRecord` + `AcousticEchoCanceler`) and plays `24 kHz` mono PCM (`AudioTrack`) with instant flush on barge-in.
 - **PC Gemini 4 Live Bridge (`bridge/server.py`):** Connects via `google-genai` (`v1beta`, `gemini-4-live`) and exposes `NON_BLOCKING` workspace tools (`list_workspace_files`, `read_workspace_file`, `run_dev_command`, `run_codex_task`).
-- **3D Avatar Panel (`AvatarPanel.kt`):** Uses `SpatialModelView` (`Resizability.FitInside`), automatically loading `app/src/main/assets/gemini_avatar.glb` when present locally and falling back to `assets/box.usdz`.
+- **3D Avatar Panel (`AvatarPanel.kt`):** Uses `SpatialModelView` (`Resizability.FitInside`), showing 奶蛙 with a gentle idle animation and optional tap-to-laugh sound.
 
 ## Setup & Run
 
@@ -36,10 +36,15 @@ For coding tasks, install [Codex CLI](https://developers.openai.com/codex/nonint
    pico-cli app launch com.example.picospatialdemo.pa7f3c912
    ```
 
-## 3D Model Attribution
-The 3D character avatar display in this project uses a third-party model published on PlayBox (**not distributed in this Git repository**):
+## 奶蛙 (Naiwa)
+The bridge uses Gemini Live with Mandarin Chinese and the Leda preset. To change the voice, set `NAIWA_VOICE` in `bridge/.env`, restart the bridge and reconnect. No voice recording is needed.
 
-- **Model Name:** `Gemini & Chibi Gemini`
-- **Author:** `Maobenyuanli`
-- **Original Release Page:** https://www.aplaybox.com/details/model/j3wPUkMfSsD3 (PlayBox)
-- **Usage Notes:** To respect the original author's copyright and distribution terms, `.gitignore` excludes `app/src/main/assets/gemini_avatar.glb`, and this repository only includes the loading logic and the placeholder model `box.usdz`. To use the 3D avatar, please download it from the release page above in compliance with the author's license terms, convert it to `.glb`, and place it at `app/src/main/assets/gemini_avatar.glb`.
+The bundled `naiwa.glb` is a procedural fallback based on the supplied reference. For the full local experience, place the following optional files in `app/src/main/assets/` before building. Git ignores these files. They will be included in local APKs, so check the terms before distributing a build.
+
+- [naiwa-refined.glb](https://github.com/gyz6666/naiwa-static-model/blob/ba57643fd21eb52de1d7fc0181717d5c833ad0ed/naiwa-refined.glb) by gyz6666 takes priority over the fallback. The [model terms](https://github.com/gyz6666/naiwa-static-model/blob/ba57643fd21eb52de1d7fc0181717d5c833ad0ed/LICENSE.md) restrict use to learning, practice and non-commercial purposes.
+- [nailong-laugh.mp3](https://github.com/Lurek-st/codex-pet-naiwa-enhanced/blob/5dd3910c126a2adbffcf4aaa578fb1ff97efee54/assets/audio/nailong-laugh.mp3) from [Lurek-st's enhanced pet](https://github.com/Lurek-st/codex-pet-naiwa-enhanced#credits--致谢) enables a short laugh. Tap the avatar when disconnected or muted and idle. Tap again to stop. Third-party audio may have separate terms.
+
+## Connecting on Windows
+After configuring `bridge/.env`, double-click `start-naiwa.cmd` on a trusted private network and keep the window open. Check that the address in the headset settings matches the address printed in the console. Close the window to stop the bridge. The bridge exposes PC tools to clients that can reach its port. Do not expose it on public networks.
+
+The headset retries lost PC connections after 1, 3 and 6 seconds. The bridge separately retries voice sessions, using a Gemini checkpoint when available. A voice outage leaves PC task updates active. A lost PC connection marks unfinished results as unknown. Requests are never automatically replayed.
