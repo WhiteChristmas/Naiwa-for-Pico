@@ -1,0 +1,10 @@
+[project]
+name = "pico-vr-voice-bridge"
+version = "0.1.0"
+description = "Gemini 4 Live WebSocket bridge for PICO Space Pro voice agent"
+requires-python = ">=3.11"
+dependencies = [
+    "google-genai>=3.2.0",
+    "python-dotenv>=1.0.0",
+    "websockets>=14.0",
+]

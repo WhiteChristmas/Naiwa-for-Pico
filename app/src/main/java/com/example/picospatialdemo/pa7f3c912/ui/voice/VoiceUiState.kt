@@ -1,0 +1,39 @@
+package com.example.picospatialdemo.pa7f3c912.ui.voice
+
+import com.example.picospatialdemo.pa7f3c912.domain.model.ConnectionPhase
+import com.example.picospatialdemo.pa7f3c912.domain.model.ToolActivity
+import com.example.picospatialdemo.pa7f3c912.domain.model.TranscriptMessage
+
+data class VoiceUiState(
+    val serverAddress: String = DEFAULT_BRIDGE_ADDRESS,
+    val phase: ConnectionPhase = ConnectionPhase.DISCONNECTED,
+    val statusDetail: String = "Ready to connect",
+    val agentBusy: Boolean = false,
+    val isMuted: Boolean = false,
+    val hasMicPermission: Boolean = false,
+    val draftText: String = "",
+    val transcripts: List<TranscriptMessage> = emptyList(),
+    val toolActivities: List<ToolActivity> = emptyList(),
+) {
+    companion object {
+        const val DEFAULT_BRIDGE_ADDRESS = "192.168.31.114:8765"
+    }
+}
+
+sealed interface Event {
+    data class ServerAddressChanged(val value: String) : Event
+
+    data class MicPermissionUpdated(val granted: Boolean) : Event
+
+    data object ConnectClicked : Event
+
+    data object DisconnectClicked : Event
+
+    data object ToggleMuteClicked : Event
+
+    data class DraftTextChanged(val value: String) : Event
+
+    data object SendTextClicked : Event
+
+    data object ClearFeedClicked : Event
+}

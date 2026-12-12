@@ -1,0 +1,19 @@
+package com.example.picospatialdemo.pa7f3c912.data.repository
+
+import com.example.picospatialdemo.pa7f3c912.domain.model.VoiceBridgeEvent
+import kotlinx.coroutines.flow.Flow
+
+/** Contract for connecting to the PC Gemini Live bridge and streaming audio/text. */
+interface VoiceAgentRepository {
+    val events: Flow<VoiceBridgeEvent>
+
+    fun connect(serverAddress: String)
+
+    fun disconnect()
+
+    fun setMuted(muted: Boolean)
+
+    fun sendText(text: String)
+
+    fun release()
+}

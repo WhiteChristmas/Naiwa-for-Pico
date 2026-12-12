@@ -1,46 +1,42 @@
 # PicoSpatialDemo — Project Guidance
 
 ## Overview
-`PicoSpatialDemo` is a starter PICO Spatial SDK (Android / Kotlin) application created with `pico-cli project create --sdk-type spatial --template planar`.
+`PicoSpatialDemo` is a native PICO Spatial SDK (Android / Kotlin) voice-agent client paired with a PC-side Gemini 4 Live WebSocket bridge (`bridge/`), enabling hands-free voice control from a PICO Space Pro headset to the local Windows development workspace.
 
 - **Application ID / Package:** `com.example.picospatialdemo.pa7f3c912` *(temporary demo identity; change only intentionally, as changing `applicationId` alters app identity and local data continuity)*
 - **PICO Spatial SDK BOM:** `com.pico.spatial:bom:6.3.4` (`compileSdk = 35`, `minSdk = 35`, `targetSdk = 35`, ABI `arm64-v8a`)
-- **Template Shape:** `planar` (`DefaultWindowContainer` with `1080x640` dp default size)
+- **Container Shape:** `planar` (`DefaultWindowContainer`, `1080x640` dp)
 
-## Why This Structure
-- `planar` was selected for a minimal, fast-to-verify Spatial quickstart in an empty workspace.
-- `DefaultWindowContainer` in [Main.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/Main.kt) hosts a 2D/SpatialUI window that can later be extended with 3D `SpatialView` content or migrated to `volumetric` / `stage` when full 3D or room-scale ECS scenes are needed.
-
-## Key Files
-- [SpatialApplication.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/platform/SpatialApplication.kt) — `Application` subclass calling `launch(::mainApp)`.
-- [LaunchActivity.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/platform/LaunchActivity.kt) — `SpatialLaunchActivity` entry point.
-- [Main.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/Main.kt) — `mainApp(scope: SpatialAppScope)` wrapping `HomePage()` in `DefaultWindowContainer` and `PicoTheme`.
-- [HomePage.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/content/HomePage.kt) — root `@Composable` content slot.
-- [AndroidManifest.xml](app/src/main/AndroidManifest.xml) — declares `SpatialApplication`, `LaunchActivity`, planar window-container metadata (`pico.spatial.windowcontainer.*`), and launcher icon arrays.
-- [libs.versions.toml](gradle/libs.versions.toml) & [app/build.gradle.kts](app/build.gradle.kts) — dependencies (`spatial-core`, `spatial-ui-platform`, `spatial-ui-foundation`, `spatial-ui-design`, `spatial-ui-sense`, `spatial-ui-tracking`).
-
-## Spatial SDK Capabilities Configured
-- `DefaultWindowContainer` (`pico.spatial.windowcontainer.style = 1`, `Dynamic` world scale, `Material.Regular` background)
-- `PicoTheme` (`com.pico.spatial.ui.design.PicoTheme`)
-- Spatial core ECS, foundation, sense, and tracking dependencies ready in Gradle
+## Architecture
+- [Main.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/Main.kt) — thin `mainApp(scope)` entry wrapping `VoiceScreen()` inside `DefaultWindowContainer` and `PicoTheme`.
+- [SpatialApplication.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/platform/SpatialApplication.kt) & [LaunchActivity.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/platform/LaunchActivity.kt) — Spatial SDK entry points.
+- [VoiceAudioEngine.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/platform/VoiceAudioEngine.kt) — captures 16 kHz mono PCM (`AudioRecord` + `AcousticEchoCanceler`) and plays 24 kHz mono PCM (`AudioTrack`) with instant flush on barge-in.
+- [VoiceModels.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/domain/model/VoiceModels.kt) — domain models (`ConnectionPhase`, `SpeakerRole`, `TranscriptMessage`, `ToolActivity`, `VoiceBridgeEvent`).
+- [VoiceAgentRepository.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/data/repository/VoiceAgentRepository.kt) & [BridgeVoiceRepository.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/data/repository/BridgeVoiceRepository.kt) — OkHttp WebSocket bridge client.
+- `ui/voice/` — [VoiceScreen.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/ui/voice/VoiceScreen.kt), [VoiceViewModel.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/ui/voice/VoiceViewModel.kt), [VoiceUiState.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/ui/voice/VoiceUiState.kt), and stateless SpatialUI components under `ui/voice/components/` (including [AvatarPanel.kt](app/src/main/java/com/example/picospatialdemo/pa7f3c912/ui/voice/components/AvatarPanel.kt), which auto-loads `assets/gemini_avatar.glb` when present and falls back to `assets/box.usdz`).
+- [bridge/server.py](bridge/server.py) — Python `google-genai` (`v1beta`, `gemini-4-live`, `NON_BLOCKING` tools) WebSocket bridge server exposing workspace file/command/Antigravity CLI tools.
 
 ## Mandatory UI Rule (SpatialUI Only)
 - **All 2D UI must be built with SpatialUI** (`com.pico.spatial.ui.design.*`) wrapped in `PicoTheme { ... }`.
 - **Use theme roles** (`PicoTheme.colorScheme.*`, `PicoTheme.typography.*`) instead of hardcoded colors or text sizes.
 - **Material / Material3 is forbidden**: do not import or depend on `androidx.compose.material`, `androidx.compose.material3`, `MaterialTheme`, or `Scaffold`.
 
-## Build, Install, and Run
-Ensure `JAVA_HOME` points to JDK 21 (e.g., `C:\Users\xjcxh\.pico\primer-cli\jdk\jdk-21.0.13.1+2`):
+## Build, Test, and Run
+1. **Start the PC Bridge (`bridge/`):**
+   Copy [bridge/.env.example](bridge/.env.example) to `bridge/.env` and set `GEMINI_API_KEY`, then run:
+   ```powershell
+   cd bridge
+   uv run python server.py --port 8765
+   ```
+   Run bridge unit tests: `cd bridge; uv run python -m unittest -v test_server.py`.
 
-```powershell
-$env:JAVA_HOME = "C:\Users\xjcxh\.pico\primer-cli\jdk\jdk-21.0.13.1+2"
-.\gradlew.bat assembleDebug
-```
-
-Debug APK output: `app\build\outputs\apk\debug\app-debug.apk`.
-To install and run on a device or PICO emulator, use `pico-cli device list --format json` / `pico-cli emulator status --format json` and `pico-cli app install` / `pico-cli app launch` (or delegate to `pico-emulator-usage`).
-
-## Next Evolution Paths
-1. Populate `HomePage.kt` with SpatialUI components (`PicoTheme` + `com.pico.spatial.ui.design.*`).
-2. Add lightweight 3D content inside the window via `SpatialView` / `SpatialModelView` (using `app/src/main/assets/box.usdz` or new assets).
-3. Migrate to a `volumetric` container or `FullStage` when room-scale space, physics, or full ECS scenes are needed.
+2. **Build & Test Android App:**
+   ```powershell
+   $env:JAVA_HOME = "C:\Users\xjcxh\.pico\primer-cli\jdk\jdk-21.0.13.1+2"
+   .\gradlew.bat testDebugUnitTest assembleDebug
+   ```
+   Install and launch on device:
+   ```powershell
+   pico-cli app install app\build\outputs\apk\debug\app-debug.apk --replace
+   pico-cli app launch com.example.picospatialdemo.pa7f3c912
+   ```
