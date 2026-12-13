@@ -1,28 +1,29 @@
 # Naiwa for Pico
 
-A native **PICO Spatial SDK** (`Android / Kotlin` + `SpatialUI`) voice-agent client for **PICO Space Pro**, paired with a PC-side **Gemini 4 Live** WebSocket bridge (`bridge/`) for hands-free voice interaction with your local development workspace.
+A native **PICO Spatial SDK** (`Android / Kotlin` + `SpatialUI`) client for **PICO Space Pro**. A Windows agent in `bridge/` coordinates speech, models, memory and tools over a single WebSocket.
 
 ## Features
 - **Floating 3D Mascot + Separate Console Window:** `DefaultWindowContainer` runs as a transparent `Volumetric` mascot stage (`540×680×400` dp, `materialbackground=0`) with floating head speech subtitles and a 3-button foot dock (`开始听指令` / `打开面板` / `退出`), while `NaiwaPanelWindow` (`760×620` dp `Planar`) opens separately on demand. Built entirely with `com.pico.spatial.ui.design.*` and `PicoTheme` (no Material/Material3).
 - **Bidirectional Voice Streaming:** Captures `16 kHz` mono PCM (`AudioRecord` + `AcousticEchoCanceler`) and plays `24 kHz` mono PCM (`AudioTrack`) with instant flush on barge-in.
-- **PC Gemini 4 Live Bridge (`bridge/server.py`):** Connects via `google-genai` (`v1beta`, `gemini-4-live`) and exposes `NON_BLOCKING` workspace tools (`list_workspace_files`, `read_workspace_file`, `run_dev_command`, `run_codex_task`).
-- **3D Avatar Panel (`AvatarPanel.kt`):** Uses `SpatialModelView` (`Resizability.FitInside`), showing 奶蛙 with a gentle idle animation and optional tap-to-laugh sound.
+- **PC agent** — `runtime.py` shares model instances across connections. Each `AgentSession` owns its voice detector, last six exchanges and active tasks. The headset can connect for text before granting microphone access.
+- **3D Avatar Panel** — Tap the idle mascot for “嘎嘎滴辣虾！” or say “说口头禅” or “跳个舞” in agent mode. The bundled `naiwa-gaga.wav` is synthesized speech with a custom pitch contour. The app can play it offline. With the optional laugh installed, offline taps alternate between performances after each clip ends.
 
 ## Setup & Run
 
 ### 1. PC Bridge (`bridge/`)
-For coding tasks, install [Codex CLI](https://developers.openai.com/codex/noninteractive/) on the bridge PC and run `codex login` under the same Windows account. Verify with `codex login status`. The bridge runs `codex exec --json --sandbox workspace-write` in the workspace, with a 180-second timeout. Gemini Live still handles voice.
+For coding tasks, install [Codex CLI](https://developers.openai.com/codex/noninteractive/) on the bridge PC and run `codex login` under the same Windows account. Verify with `codex login status`. The bridge runs `codex exec --json --sandbox workspace-write` in the workspace, with a 180-second timeout.
 
-1. Copy `bridge/.env.example` to `bridge/.env` and set your `GEMINI_API_KEY`:
+1. Create `bridge/.env` if missing. Configure a model for general conversation. Download the verified ASR files once for microphone input.
    ```powershell
    cd bridge
-   copy .env.example .env
-   uv run python server.py --port 8765
+   if (!(Test-Path .env)) { Copy-Item .env.example .env }
+   uv run python setup_models.py
+   ..\start-naiwa.cmd
    ```
 2. Run bridge unit tests:
    ```powershell
    cd bridge
-   uv run python -m unittest -v test_server.py
+   uv run python -m unittest -v
    ```
 
 ### 2. Android / PICO Spatial App (`app/`)
@@ -37,7 +38,45 @@ For coding tasks, install [Codex CLI](https://developers.openai.com/codex/nonint
    ```
 
 ## 奶蛙 (Naiwa)
-The bridge uses Gemini Live with Mandarin Chinese and the Leda preset. To change the voice, set `NAIWA_VOICE` in `bridge/.env`, restart the bridge and reconnect. No voice recording is needed.
+
+### Animated model
+
+With `app/src/main/assets/naiwa-refined.glb` present, run `uv run --project bridge python tools/animate_naiwa.py` at the repository root before assembling the APK. This generates the local-only `naiwa-animated.glb` with 19 joints, 41 body animations and a separate jaw track. The generator replaces the fused arm and torso band with a continuous belly and independently moving upper arms, forearms and hands. The app prefers this file and falls back to the existing static assets if loading or playback fails. Keep the source model's usage terms when sharing any build.
+
+Open **动作** to play any of the 40 non-idle clips offline. **编排** adds moves to a saved sequence of up to 12 steps. Remove a step with ×, clear the list and tap **示例** to restore the example, or turn on **循环** before playback. Tap the mascot or **停止** to end the preview. Live speech takes priority. The offline 嘎嘎 button plays the bundled signature when the microphone is inactive.
+
+Choose **安静** for breathing and glances, **自然** for occasional movement, or **活泼** for more frequent gestures. These preferences and the sequence are stored on the headset. For regular spoken replies the app measures the PCM energy in 20 ms windows at the AudioTrack playback position. The jaw layer follows loudness and pauses. It does not identify phonemes.
+
+Try “挥挥手”, “举起双手”, “鼓掌”, “抱抱我”, “敬个礼”, “学小鸟”, “挠挠头”, “打个喷嚏”, “跳机械舞” or “跳迪斯科”. Chain exact cues with “先…再…最后…”, e.g. “先挥手，再鼓掌两次，最后鞠躬” or “先敬礼，然后跳个舞，最后说口头禅”. Individual steps support one to five repetitions, up to 12 total. Unrecognized requests follow the usual chat path.
+
+In agent or local mode, say “奶蛙，表演一套动作” or type `/show` to see eight gestures. Speak again to interrupt. Single requests include “眨个眼”, “点点头”, “摇摇头”, “伸个懒腰”, “打个盹”, “鞠个躬”, “原地踏步”, “踢踢腿”, “跺跺脚”, “跳一下”, “拍肚皮”, “搓搓手”, “扭扭腰”, “看看周围”, “装惊讶”, “笑一个” and “庆祝一下”. These gestures use captions and do not require a cloud model.
+
+### Voice regression tests
+
+On Windows with Chinese SAPI and the local ASR models installed, run `uv run --project bridge python tools/check_voice_commands.py`. This generates speech for each action, sends the PCM through Silero and SenseVoice, and checks the parsed action IDs. It includes compound cues and requests that should not trigger gestures. It never records the microphone. Results may vary with the installed voice. Use “缩成一团” for the shrinking motion because “缩一下” can be transcribed as “说一下”.
+
+### Emulator regression tests
+
+Build the animated asset first, then run `gradlew.bat testDebugUnitTest assembleDebug assembleDebugAndroidTest`. With a running emulator and both APKs installed, this command checks the shipped clip durations and exercises every step in the shared view model.
+
+```powershell
+adb -s emulator-5554 shell am instrument -w -e allMoves yes -e class com.example.picospatialdemo.pa7f3c912.MotionSmokeTest com.example.picospatialdemo.pa7f3c912.test/androidx.test.runner.AndroidJUnitRunner
+adb -s emulator-5554 logcat -d -s NaiwaRig:I MotionTiming:I
+```
+
+For a separate audio check, start `uv run --project bridge python tools/motion_fixture.py`, run `adb -s emulator-5554 reverse tcp:18765 tcp:18765` and replace `-e allMoves yes` with `-e fixture yes`. The fixture sends synthetic audio on loopback without enabling microphone capture or invoking any PC tools. Remove the mapping afterwards with `adb -s emulator-5554 reverse --remove tcp:18765`.
+
+### Bridge modes
+
+| NAIWA_MODE | Behavior |
+| --- | --- |
+| `agent` (default) | Local SenseVoice + Silero, Gemini or a Chat Completions endpoint, SQLite and registered tools. With no configured model, local commands still work. |
+| `local` | Ignores cloud credentials and model URLs. Local commands only, with Windows speech or `NAIWA_TTS=off`. |
+| `live` | Optional Gemini Live session. Requires a Gemini key and bypasses the local command and memory pipeline. |
+
+Try “现在几点了”, “任务进度”, “记住我喜欢简短回答”, “查看记忆”, “忘掉我喜欢简短回答” or “清空记忆”. Local commands use Windows speech when enabled. Task status is scoped to the current connection. Interrupting a response leaves running tasks active while connected.
+
+Explicit notes persist in `bridge/data/naiwa.sqlite3` (20 per workspace). Ordinary model requests include these notes and recent conversation, so the configured model provider receives them. Memory commands themselves stay local. General replies default to Puck. Windows fallback speech uses Praat for pitch and formant shaping. Set `NAIWA_VOICE` or `NAIWA_TTS` in `bridge/.env`, restart and reconnect.
 
 The bundled `naiwa.glb` is a procedural fallback based on the supplied reference. For the full local experience, place the following optional files in `app/src/main/assets/` before building. Git ignores these files. They will be included in local APKs, so check the terms before distributing a build.
 

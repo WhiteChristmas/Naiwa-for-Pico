@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.Flow
 
 /** Contract for connecting to the PC Gemini Live bridge and streaming audio/text. */
 interface VoiceAgentRepository {
+    fun speechLevel(): Float = 0f
     val events: Flow<VoiceBridgeEvent>
 
     fun connect(serverAddress: String)

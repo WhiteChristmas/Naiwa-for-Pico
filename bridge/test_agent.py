@@ -1,5 +1,6 @@
 import asyncio
 import json
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,9 +10,11 @@ import httpx
 
 from agent import AgentSession
 from brain import Brain
+from commands import GESTURES, SHOW, SIGNATURE, gesture_sequence, pet_reply
 from extensions import install_extensions
 from memory import Memory
-from speech import Speaker
+from runtime import AgentRuntime, load_recognizer
+from speech import LivePcm, Speaker, make_tail_ramp, prepare_pcm_for_playback, strip_wav_header
 from workspace_tools import execute_tool, tool_declarations
 
 
@@ -31,6 +34,93 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
 
     def messages(self):
         return [json.loads(c.args[0]) for c in self.ws.send.await_args_list if isinstance(c.args[0], str)]
+
+    async def test_gestures_are_local_and_finish_idle(self):
+        for name, (_, _, cues) in GESTURES.items():
+            for cue in cues:
+                self.assertEqual((name,), gesture_sequence("奶蛙，请" + cue + "！"))
+        self.assertEqual(("puzzle", "robot", "bow"), gesture_sequence("奶娃，先挠头，再机械5，最后去躬。"))
+        self.assertFalse(gesture_sequence("奶蛙，说一下"))
+        self.assertFalse(gesture_sequence("不要摇头"))
+        self.assertFalse(gesture_sequence("记住我喜欢跳舞"))
+        with patch("agent.asyncio.sleep", new_callable=AsyncMock):
+            await self.agent.respond("奶蛙，表演一套动作")
+        self.assertEqual(list(SHOW), [m["action"] for m in self.messages() if "action" in m])
+        self.assertEqual("idle", self.messages()[-1]["state"])
+        self.speaker.synthesize.assert_not_awaited()
+        self.brain.answer.assert_not_awaited()
+
+    async def test_custom_show_is_bounded_and_local(self):
+        phrase = "奶蛙，先挥挥手，再鼓掌两次，最后鞠个躬。"
+        self.assertEqual(("wave", "clap", "clap", "bow"), gesture_sequence(phrase))
+        self.assertEqual(("nod", "nod", "jump"), gesture_sequence("先点头2遍然后跳一下"))
+        for text in ("帮我写挥手，再鼓掌", "不要挥手，鞠躬", "挥手，删除文件", "鼓掌99次",
+                     "点头五次再摇头五次再跳一下三次", "先挥手再"):
+            self.assertFalse(gesture_sequence(text), text)
+        with patch("agent.asyncio.sleep", new_callable=AsyncMock):
+            await self.agent.respond(phrase)
+            await self.agent.respond("奶蛙，停止表演")
+        self.brain.answer.assert_not_awaited()
+        self.speaker.synthesize.assert_not_awaited()
+
+    async def test_show_with_spoken_finale(self):
+        phrase = "小奶蛙，先敬礼， 然后跳个舞， 最后说口头禅！"
+        self.assertEqual(("salute", "dance", "gaga"), gesture_sequence(phrase))
+        self.assertEqual(("salute", "robot", "gaga"), gesture_sequence(
+            "奶蛙先进礼，然后跳个机械舞，最后说口头禅。"))
+        self.assertFalse(gesture_sequence("奶蛙，先进礼堂再挥手"))
+        self.assertEqual((), gesture_sequence("不要跳舞，再说口头禅"))
+        self.assertEqual((), gesture_sequence("先挥手再帮我写代码"))
+        self.speaker.synthesize.return_value = bytes(480)
+        with patch("agent.asyncio.sleep", new_callable=AsyncMock):
+            await self.agent.respond(phrase)
+        self.assertEqual(["salute", "dance", "gaga"], [m["action"] for m in self.messages() if "action" in m])
+        self.assertEqual(2, self.speaker.synthesize.await_count)
+        self.speaker.synthesize.assert_awaited_with(SIGNATURE, local=True)
+        self.brain.answer.assert_not_awaited()
+
+    async def test_spoken_reply_can_start_with_gesture(self):
+        self.speaker.synthesize.return_value = bytes(4800)
+        self.brain.answer.return_value = "辛苦了，休息一下吧。"
+        await self.agent.respond("今天好累")
+        self.assertIn(dict(type="pet", state="speaking", action="hug"), self.messages())
+
+    async def test_gesture_can_be_interrupted(self):
+        started = asyncio.Event()
+        async def sent(frame):
+            if "action" in json.loads(frame):
+                started.set()
+        self.ws.send.side_effect = sent
+        self.agent.turn = asyncio.create_task(self.agent.respond("/show"))
+        await asyncio.wait_for(started.wait(), 1)
+        await self.agent.interrupt()
+        self.assertEqual(["wink"], [m["action"] for m in self.messages() if "action" in m])
+        self.assertEqual("idle", self.messages()[-2]["state"])
+
+    async def test_signature_is_local_and_does_not_consume_a_model_turn(self):
+        for text in ("奶蛙，说口头禅！", "你会说嘎嘎滴辣虾吗？", "嘎嘎的辣虾", "/gaga"):
+            self.assertEqual(SIGNATURE, pet_reply(text))
+        self.assertIsNone(pet_reply("不要说嘎嘎滴辣虾"))
+        self.assertIsNone(pet_reply("记住我爱吃辣虾"))
+        self.assertTrue(pet_reply("给我跳个舞").endswith(SIGNATURE))
+        self.agent.history.append(("user", "开发任务"))
+        self.speaker.synthesize.return_value = bytes(480)
+        await self.agent.respond("奶蛙，说口头禅")
+        self.brain.answer.assert_not_awaited()
+        self.assertEqual(1, len(self.agent.history))
+        self.assertIn(SIGNATURE, [m.get("text") for m in self.messages()])
+        self.assertIn("speaking", [m.get("state") for m in self.messages()])
+
+    async def test_bundled_signature_has_no_network_dependency(self):
+        client = AsyncMock()
+        with patch.dict("os.environ", {"NAIWA_TTS": "gemini"}), patch("speech.windows_speech") as win:
+            pcm = await Speaker(client).synthesize(SIGNATURE)
+            self.assertTrue(48000 < len(pcm) < 72000)
+            self.assertFalse(pcm.startswith(b"RIFF"))
+            client.aio.models.generate_content.assert_not_awaited()
+            win.assert_not_awaited()
+        with patch.dict("os.environ", {"NAIWA_TTS": "off"}):
+            self.assertEqual(b"", await Speaker(client).synthesize(SIGNATURE))
 
     async def test_memory_is_explicit_scoped_and_persistent(self):
         await self.agent.respond("奶蛙，记住我喜欢简短回答。")
@@ -58,8 +148,15 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
     async def test_barge_in_stops_playback(self):
         self.brain.answer.return_value = "收到"
         self.speaker.synthesize.return_value = bytes(48000)
+        playing = asyncio.Event()
+
+        async def sent(frame):
+            if isinstance(frame, bytes):
+                playing.set()
+
+        self.ws.send.side_effect = sent
         self.agent.turn = asyncio.create_task(self.agent.respond("你好"))
-        await asyncio.sleep(.03)
+        await asyncio.wait_for(playing.wait(), 2)
         await self.agent.interrupt()
         self.assertTrue(self.agent.turn.cancelled())
         self.assertEqual("interrupt", self.messages()[-1]["type"])
@@ -77,10 +174,62 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
         self.agent.turn = asyncio.create_task(self.agent.run_tool("run_codex_task", {}))
         await asyncio.wait_for(started.wait(), 1)
         await self.agent.interrupt()
+        await self.agent.respond("任务进度")
+        self.assertIn("正在执行", self.speaker.synthesize.await_args.args[0])
         finish.set()
         await asyncio.gather(*self.agent.tasks)
+        await self.agent.respond("/tasks")
+        self.assertIn("Codex 任务已完成", self.speaker.synthesize.await_args.args[0])
+        self.brain.answer.assert_not_awaited()
         self.agent.execute.assert_awaited_once()
         self.assertEqual(["running", "done"], [m["status"] for m in self.messages() if m["type"] == "tool"])
+
+    async def test_local_time_uses_registered_extension_without_model(self):
+        install_extensions()
+        self.agent.history.append(("user", "之前的问题"))
+        await self.agent.respond("奶蛙，现在几点了？")
+        self.brain.answer.assert_not_awaited()
+        self.assertIn("现在是", self.speaker.synthesize.await_args.args[0])
+        self.assertTrue(self.speaker.synthesize.await_args.kwargs["local"])
+        self.assertEqual("之前的问题", self.agent.history[0][1])
+        self.assertTrue(any(m.get("name") == "local_time" and m["status"] == "done" for m in self.messages()))
+
+    async def test_local_runtime_ignores_cloud_and_separates_sessions(self):
+        with patch.dict("os.environ", {"NAIWA_LLM_URL": "https://example.invalid", "NAIWA_TTS": "gemini"}), \
+                patch("runtime.load_recognizer", return_value=None):
+            runtime = AgentRuntime(self.root, self.db, AsyncMock(), "assistant", local_only=True)
+        first = runtime.session(self.ws)
+        second = runtime.session(AsyncMock())
+        self.assertIsNone(first.brain)
+        self.assertIsNone(first.speaker.client)
+        self.assertEqual("windows", first.speaker.provider)
+        self.assertIsNot(first.history, second.history)
+        self.assertIsNot(first.tasks, second.tasks)
+        first.speaker = self.speaker
+        await first.respond("记住这条偏好")
+        self.assertEqual(["这条偏好"], second.memory.facts())
+        await first.respond("编个故事")
+        self.assertIn("本地指令", self.speaker.synthesize.await_args.args[0])
+
+    def test_missing_credentials_and_corrupt_models_allow_text(self):
+        with patch.dict("os.environ", {"NAIWA_LLM_URL": ""}), patch("runtime.valid", return_value=False), \
+                patch("runtime.Recognizer") as recognizer:
+            runtime = AgentRuntime(self.root, self.db, None, "assistant")
+            recognizer.assert_not_called()
+            self.assertIsNone(runtime.brain)
+            self.assertIsNone(runtime.recognizer)
+        with patch("runtime.valid", return_value=True), patch("runtime.Recognizer", side_effect=RuntimeError):
+            self.assertIsNone(load_recognizer())
+
+    async def test_asr_failure_does_not_break_text(self):
+        from unittest.mock import Mock
+        self.agent.recognizer = Mock()
+        self.agent.recognizer.recognize.side_effect = RuntimeError
+        await self.agent.respond(samples=[0])
+        self.assertTrue(any("识别失败" in m.get("text", "") for m in self.messages()))
+        await self.agent.respond("查看记忆")
+        self.speaker.synthesize.assert_awaited_once()
+        self.brain.answer.assert_not_awaited()
 
     async def test_tts_failure_keeps_text(self):
         self.brain.answer.return_value = "已完成"
@@ -114,3 +263,41 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
             answer = await brain.answer([], "时间", [], self.agent.run_tool)
         self.assertEqual("时间已查询", answer)
         self.assertEqual([], responses)
+
+    def test_prepare_pcm_fades_edges_strips_wav_and_pads_silence(self):
+        raw = (12000).to_bytes(2, "little", signed=True) * 2400  # 100 ms DC step
+        fmt = struct.pack("<HHIIHH", 1, 1, 24000, 48000, 2, 16)
+        body = b"WAVEfmt " + struct.pack("<I", len(fmt)) + fmt
+        body += b"data" + struct.pack("<I", len(raw)) + raw
+        body += b"C2PA" + struct.pack("<I", 7708) + bytes([127]) * 7708
+        wav = b"RIFF" + struct.pack("<I", len(body)) + body
+        self.assertEqual(raw, strip_wav_header(wav))
+        self.assertEqual(raw * 2, strip_wav_header(wav * 2))
+        with self.assertRaises(ValueError):
+            strip_wav_header(wav[:-1])
+        with self.assertRaises(ValueError):
+            strip_wav_header(wav[:24] + struct.pack("<I", 16000) + wav[28:])
+        shaped = prepare_pcm_for_playback(wav, sample_rate=24000, fade_in_ms=15, fade_out_ms=25, tail_silence_ms=60)
+        # Starts and ends cleanly at zero, with 60 ms trailing silence
+        self.assertEqual(0, int.from_bytes(shaped[:2], "little", signed=True))
+        self.assertEqual(bytes(24000 * 60 // 1000 * 2), shaped[len(raw):])
+        self.assertEqual(0, int.from_bytes(shaped[len(raw) - 2:len(raw)], "little", signed=True))
+        # Midpoint stays at full amplitude
+        mid = len(raw) // 2
+        mid -= mid % 2
+        self.assertEqual(12000, int.from_bytes(shaped[mid:mid + 2], "little", signed=True))
+
+    def test_live_odd_packets_match_single_packet_and_reset(self):
+        raw = bytes(range(256)) * 20
+        live = LivePcm()
+        actual = b"".join(live.feed(raw[i:i+301]) for i in range(0, len(raw), 301))
+        expected = prepare_pcm_for_playback(raw, fade_out_ms=0, tail_silence_ms=0)
+        self.assertEqual(expected, actual)
+        self.assertEqual(make_tail_ramp(-2), live.finish())
+        self.assertEqual(b"", live.finish())
+        self.assertEqual(expected, live.feed(raw))
+
+    def test_make_tail_ramp_decays_to_zero(self):
+        tail = make_tail_ramp(10000, sample_rate=24000, ramp_ms=10, tail_silence_ms=20)
+        self.assertEqual(10000, int.from_bytes(tail[:2], "little", signed=True))
+        self.assertEqual(0, int.from_bytes(tail[-2:], "little", signed=True))

@@ -41,6 +41,10 @@ fun ConnectionBar(
             Button(onClick = { onEvent(Event.RetryVoiceClicked) }, size = ButtonDefaults.Small) {
                 Text("重试语音")
             }
+        } else if (connected && state.audioInput && !state.hasMicPermission) {
+            Button(onClick = onRequestMicPermission, size = ButtonDefaults.Small) {
+                Text("启用语音")
+            }
         } else if (connected && state.audioInput) {
             ToggleButton(
                 checked = state.isMuted,
@@ -57,18 +61,16 @@ fun ConnectionBar(
             onClick = {
                 when {
                     connected || connecting || retryVoice -> onEvent(Event.DisconnectClicked)
-                    !state.hasMicPermission -> onRequestMicPermission()
                     else -> onEvent(Event.ConnectClicked)
                 }
             },
             leadingIcon = if (connected || retryVoice) null else {
-                { VoiceIcon(if (state.hasMicPermission) Glyph.Monitor else Glyph.Mic, size = 18.dp) }
+                { VoiceIcon(Glyph.Monitor, size = 18.dp) }
             },
         ) {
             Text(when {
                 connected || retryVoice -> "断开"
                 connecting -> "取消连接"
-                !state.hasMicPermission -> "允许麦克风"
                 state.phase == ConnectionPhase.ERROR -> "重新连接"
                 else -> "连接电脑"
             })
@@ -77,7 +79,7 @@ fun ConnectionBar(
 }
 
 @Composable
-fun WorkspaceBar(state: VoiceUiState, showTasks: Boolean, onSelect: (Boolean) -> Unit, onEvent: (Event) -> Unit) {
+fun WorkspaceBar(state: VoiceUiState, tab: Int, onSelect: (Int) -> Unit, onEvent: (Event) -> Unit) {
     var settings by rememberSaveable { mutableStateOf(false) }
     var confirmClear by rememberSaveable { mutableStateOf(false) }
     val running = state.toolActivities.count { it.status == "running" }
@@ -85,13 +87,13 @@ fun WorkspaceBar(state: VoiceUiState, showTasks: Boolean, onSelect: (Boolean) ->
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         val size = SegmentControlDefaults.Regular
         SegmentControl(
-            modifier = Modifier.width(260.dp).height(size.height),
+            modifier = Modifier.width(360.dp).height(size.height),
             cornerRadius = size.containerCornerRadius(),
         ) {
-            listOf("对话", if (running == 0) "任务" else "执行中 · $running").forEachIndexed { index, label ->
+            listOf("对话", if (running == 0) "任务" else "执行中 · $running", "动作").forEachIndexed { index, label ->
                 SegmentItem(
-                    selected = showTasks == (index == 1),
-                    onClick = { onSelect(index == 1) },
+                    selected = tab == index,
+                    onClick = { onSelect(index) },
                     title = { Text(label) },
                     contentPadding = size.itemContentPadding(),
                     textStyle = size.textStyle(),
@@ -99,7 +101,7 @@ fun WorkspaceBar(state: VoiceUiState, showTasks: Boolean, onSelect: (Boolean) ->
             }
         }
         Spacer(Modifier.weight(1f))
-        if (state.transcripts.isNotEmpty() || state.toolActivities.isNotEmpty()) {
+        if (tab != 2 && (state.transcripts.isNotEmpty() || state.toolActivities.isNotEmpty())) {
             IconButton(onClick = { confirmClear = true }) { VoiceIcon(Glyph.Clear, "清空记录") }
         }
         IconButton(onClick = { settings = true }) { VoiceIcon(Glyph.Sliders, "连接设置") }

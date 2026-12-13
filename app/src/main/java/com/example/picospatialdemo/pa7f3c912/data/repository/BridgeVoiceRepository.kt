@@ -140,6 +140,8 @@ class BridgeVoiceRepository(
         webSocket?.send(JSONObject().put("type", "mute").put("muted", muted).toString())
     }
 
+    override fun speechLevel() = audioEngine.speechLevel()
+
     override fun sendText(text: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
@@ -200,7 +202,10 @@ class BridgeVoiceRepository(
                 )
             }
 
-            "pet" -> _events.tryEmit(VoiceBridgeEvent.Pet(PetMood.fromWire(json.optString("state"))))
+            "pet" -> _events.tryEmit(VoiceBridgeEvent.Pet(
+                PetMood.fromWire(json.optString("state")),
+                json.optString("action").takeIf { it.isNotBlank() },
+            ))
 
             "interrupt" -> audioEngine.clearPlayback()
         }

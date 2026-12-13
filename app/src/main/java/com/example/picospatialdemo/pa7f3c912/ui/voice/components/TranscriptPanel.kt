@@ -90,13 +90,16 @@ private fun Welcome(state: VoiceUiState, onPick: (String) -> Unit) {
                     state.phase == ConnectionPhase.CONNECTED -> "我在听。今天想一起做点什么？"
                     state.phase == ConnectionPhase.CONNECTING -> "正在连接电脑，你可以先选一条消息。"
                     state.pcConnected -> "电脑已连接，语音恢复后就能继续聊。"
-                    !state.hasMicPermission -> "允许使用麦克风后，连接电脑就能和我说话。"
+                    !state.hasMicPermission -> "连接电脑就能打字聊天，想说话时再启用语音。"
                     else -> "连接电脑后，直接说话，或选一条消息试试。"
                 },
                 modifier = Modifier.padding(top = 6.dp, bottom = 14.dp),
                 style = PicoTheme.typography.bodyLargeMultiline,
                 color = colors.labelSecondary,
             )
+        }
+        if (state.localAgent) {
+            item { Suggestion(Glyph.Wave, "奶蛙，表演一套动作", onPick) }
         }
         item { Suggestion(Glyph.Folder, "带我了解一下这个项目", onPick) }
         item { Suggestion(Glyph.Code, "帮我看看最近改了哪些代码", onPick) }

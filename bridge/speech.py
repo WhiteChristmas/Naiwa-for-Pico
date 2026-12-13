@@ -1,13 +1,19 @@
 """16 kHz microphone -> Silero VAD -> SenseVoice. TTS returns 24 kHz PCM."""
 import asyncio
 import base64
+import io
 import os
+import shutil
+import wave
 from pathlib import Path
 from threading import Lock
 
 import numpy as np
+import parselmouth
+from parselmouth.praat import call
 import sherpa_onnx as sherpa
 from google.genai import types
+from commands import SIGNATURE
 
 ROOT = Path(__file__).resolve().parent
 MODELS = ROOT / "models"
@@ -53,7 +59,7 @@ class Recognizer:
 
 async def windows_speech(text: str) -> bytes:
     proc = await asyncio.create_subprocess_exec(
-        "powershell.exe", "-NoProfile", "-NonInteractive", "-File", str(ROOT / "windows_voice.ps1"),
+        shutil.which("pwsh.exe") or "powershell.exe", "-NoProfile", "-NonInteractive", "-File", str(ROOT / "windows_voice.ps1"),
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         creationflags=0x08000000,
     )
@@ -68,21 +74,97 @@ async def windows_speech(text: str) -> bytes:
     return pcm
 
 
+_voice_lock = Lock()
+
+
+def local_character(samples):
+    # Shorten SAPI's long punctuation gaps without cutting syllables.
+    active = np.flatnonzero(np.abs(samples.astype(np.int32)) > 180)
+    if not active.size:
+        return samples
+    start = max(0, active[0] - 960)
+    chunks = []
+    for idx in np.flatnonzero(np.diff(active) > 8400):
+        end = active[idx] + 3000
+        start_next = active[idx + 1] - 2400
+        chunks.append(samples[start:end])
+        start = start_next
+    chunks.append(samples[start:active[-1] + 1200])
+    trimmed = np.concatenate(chunks).astype(np.float64) / 32768
+    if trimmed.size < 3600:
+        return trimmed
+    # Keep a round, low resonance beneath the excitable upper register.
+    # Praat has shared state. Run on a worker and serialize its calls.
+    with _voice_lock:
+        sound = parselmouth.Sound(trimmed, sampling_frequency=24000)
+
+        def layer(median):
+            return call(sound, "Change gender", 85., 480., .84, median, 1.15, .98).values[0]
+
+        try:
+            bright = layer(286.)
+            body = layer(153.)
+            mixed = np.tanh((bright + .36 * body) * 1.85)
+            if np.isfinite(mixed).all() and np.max(np.abs(mixed)) > .01:
+                return mixed * .82
+        except (parselmouth.PraatError, ValueError):
+            pass
+    return trimmed
+
+
+def character_voice(pcm: bytes, *, windows=False, emphatic=False) -> bytes:
+    """Shape the character's timbre, then add a subtle rhythmic accent."""
+    samples = np.frombuffer(pcm, dtype="<i2")
+    if samples.size < 240:
+        return pcm
+    if windows:
+        samples = local_character(samples) * 32767
+    speed = 1.0 if windows else 1.10
+    t = np.arange(0, samples.size, speed)
+    # Smooth time warp. Return to the original timing at every phrase boundary.
+    beats = 5 if emphatic else max(1, round(samples.size / 11000))
+    phase = 2 * np.pi * beats / samples.size
+    t += (0.085 if emphatic else 0.028) * np.sin(phase * t) / phase
+    voiced = np.interp(t, np.arange(samples.size), samples)
+    return np.clip(voiced, -32768, 32767).astype("<i2").tobytes()
+
+
 class Speaker:
     def __init__(self, client):
         self.client = client
         self.provider = os.getenv("NAIWA_TTS", "gemini").lower()
 
+        if self.provider == "gemini" and client is None:
+            self.provider = "windows"
+
     async def synthesize(self, text: str, *, local: bool = False) -> bytes:
         if self.provider == "off":
             return b""
+        if text.endswith(SIGNATURE):
+            clip = ROOT.parent / "app/src/main/assets/naiwa-gaga.wav"
+            if clip.is_file():
+                phrase = strip_wav_header(clip.read_bytes())
+                intro = text.removesuffix(SIGNATURE).rstrip("，,。 ")
+                if not intro:
+                    return phrase
+                prefix = await self.synthesize(intro, local=local)
+                return prepare_pcm_for_playback(prefix) + phrase
+        emphatic = SIGNATURE in text
+        spoken = text
+        direction = (
+            "用圆润厚实、带点鼻音的卡通小胖蛙男声说普通话。憨憨的，像一本正经地逗人笑。"
+            "开头两个字弹得短促，重音稍夸张，尾音突然往上挑。正经报任务结果时放稳语速。"
+            "只念下面的台词，不念说明，不加音乐。"
+        )
+        if emphatic:
+            direction += "前两个嘎短促有弹性，滴字挑高，辣字重读，最后的虾拖长一点，像在得意地喊口号。"
         if not local and self.provider == "gemini" and self.client:
             try:
-                voice = types.PrebuiltVoiceConfig(voice_name=os.getenv("NAIWA_VOICE", "").strip() or "Leda")
+                voice = types.PrebuiltVoiceConfig(voice_name=os.getenv("NAIWA_VOICE", "").strip() or "Puck")
                 async with asyncio.timeout(12):
                     result = await self.client.aio.models.generate_content(
                         model=os.getenv("NAIWA_TTS_MODEL", "gemini-3.8-flash-tts"),
-                        contents=text,
+                        contents=direction + "\n台词：" + spoken,
                         config=types.GenerateContentConfig(
                             response_modalities=["AUDIO"],
                             speech_config=types.SpeechConfig(voice_config=types.VoiceConfig(prebuilt_voice_config=voice)),
@@ -90,8 +172,125 @@ class Speaker:
                     )
                 audio = b"".join(p.inline_data.data for p in result.candidates[0].content.parts
                                  if p.inline_data and p.inline_data.data)
+                audio = strip_wav_header(audio)
                 if audio:
-                    return audio
+                    return character_voice(audio, emphatic=emphatic)
             except Exception as exc:
-                print(f"TTS fallback to Windows ({type(exc).__name__})", flush=True)
-        return await windows_speech(text)
+                print(f"TTS fallback to Windows ({type(exc).__name__}, {getattr(exc, 'code', '-')})", flush=True)
+        pcm = await windows_speech(spoken)
+        return await asyncio.to_thread(character_voice, pcm, windows=True, emphatic=emphatic)
+
+
+def strip_wav_header(pcm: bytes) -> bytes:
+    """Decode complete 24 kHz WAVs, ignoring non-audio chunks even after data."""
+    if not pcm.startswith(b"RIFF") or pcm[8:12] != b"WAVE":
+        return pcm
+    # Gemini may split a file across parts or return multiple complete files.
+    # The RIFF size includes trailing C2PA metadata. Only decode the data chunk.
+    parts = []
+    offset = 0
+    while offset < len(pcm):
+        if pcm[offset:offset + 4] != b"RIFF" or pcm[offset + 8:offset + 12] != b"WAVE":
+            raise ValueError("Invalid WAV boundary")
+        size = int.from_bytes(pcm[offset + 4:offset + 8], "little")
+        end = offset + 8 + size
+        if end > len(pcm):
+            raise ValueError("Truncated WAV")
+        with wave.open(io.BytesIO(pcm[offset:end]), "rb") as source:
+            if (source.getnchannels(), source.getsampwidth(), source.getframerate()) != (1, 2, 24000):
+                raise ValueError("Expected 24 kHz mono PCM16")
+            frames = source.readframes(source.getnframes())
+            if len(frames) != source.getnframes() * 2:
+                raise ValueError("Truncated audio data")
+            parts.append(frames)
+        offset = end + size % 2
+    return b"".join(parts)
+
+
+def prepare_pcm_for_playback(
+    pcm: bytes,
+    sample_rate: int = 24000,
+    fade_in_ms: int = 15,
+    fade_out_ms: int = 25,
+    tail_silence_ms: int = 60,
+) -> bytes:
+    """Strip any WAV header, apply cosine fade-in/fade-out, and pad trailing silence."""
+    pcm = strip_wav_header(pcm)
+    if len(pcm) % 2:
+        pcm = pcm[:-1]
+    if not pcm:
+        return b""
+
+    samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
+    total = len(samples)
+
+    fade_in = min(int(sample_rate * fade_in_ms / 1000), total // 2)
+    if fade_in > 1:
+        ramp = 0.5 * (1.0 - np.cos(np.linspace(0.0, np.pi, fade_in, dtype=np.float32)))
+        samples[:fade_in] *= ramp
+
+    fade_out = min(int(sample_rate * fade_out_ms / 1000), total - fade_in)
+    if fade_out > 1:
+        ramp = 0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, fade_out, dtype=np.float32)))
+        samples[-fade_out:] *= ramp
+
+    shaped = np.clip(np.rint(samples), -32768, 32767).astype("<i2").tobytes()
+    tail_bytes = max(0, int(sample_rate * tail_silence_ms / 1000)) * 2
+    return shaped + (b"\x00" * tail_bytes)
+
+
+async def play_reply(audio, send):
+    """Queue 100 ms ahead while keeping the turn interruptible through its tail."""
+    pcm = prepare_pcm_for_playback(audio)
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    for pos in range(0, len(pcm), 4800):
+        await asyncio.sleep(max(0, start + pos / 48000 - 0.1 - loop.time()))
+        await send(pcm[pos:pos + 4800])
+    await asyncio.sleep(max(0, start + len(pcm) / 48000 - loop.time()))
+
+
+class LivePcm:
+    """Keep PCM16 samples intact across Live packet boundaries."""
+
+    def __init__(self):
+        self.pending = b""
+        self.last_sample = None
+
+    def feed(self, data: bytes, *, final=False) -> bytes:
+        raw = self.pending + data
+        # The fade helper limits the attack to half of the available samples.
+        if self.last_sample is None and len(raw) < 1440 and not final:
+            self.pending = raw
+            return b""
+        size = len(raw) & ~1
+        self.pending = raw[size:]
+        raw = raw[:size]
+        if self.last_sample is None:
+            raw = prepare_pcm_for_playback(raw, fade_out_ms=0, tail_silence_ms=0)
+        if raw:
+            self.last_sample = int.from_bytes(raw[-2:], "little", signed=True)
+        return raw
+
+    def finish(self) -> bytes:
+        raw = self.feed(b"", final=True)
+        if self.last_sample is not None:
+            raw += make_tail_ramp(self.last_sample)
+        self.pending = b""
+        self.last_sample = None
+        return raw
+
+
+def make_tail_ramp(
+    last_sample: int,
+    sample_rate: int = 24000,
+    ramp_ms: int = 15,
+    tail_silence_ms: int = 50,
+) -> bytes:
+    """Generate a smooth decay from last_sample to zero plus trailing silence."""
+    ramp_len = max(2, int(sample_rate * ramp_ms / 1000))
+    tail_bytes = max(0, int(sample_rate * tail_silence_ms / 1000)) * 2
+    if last_sample == 0:
+        return b"\x00" * tail_bytes
+    ramp = float(last_sample) * 0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, ramp_len, dtype=np.float32)))
+    return np.clip(np.rint(ramp), -32768, 32767).astype("<i2").tobytes() + (b"\x00" * tail_bytes)

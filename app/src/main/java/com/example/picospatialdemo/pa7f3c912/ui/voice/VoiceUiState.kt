@@ -12,6 +12,10 @@ data class VoiceUiState(
     val localAgent: Boolean = false,
     val audioInput: Boolean = true,
     val mood: PetMood = PetMood.IDLE,
+    val idleStyle: IdleStyle = IdleStyle.NORMAL,
+    val actionSerial: Long = 0,
+    val preview: Preview? = null,
+    val action: String? = null,
     val agentBusy: Boolean = false,
     val isMuted: Boolean = false,
     val hasMicPermission: Boolean = false,
@@ -21,12 +25,14 @@ data class VoiceUiState(
     val transcripts: List<TranscriptMessage> = emptyList(),
     val toolActivities: List<ToolActivity> = emptyList(),
 ) {
+    val canPreview: Boolean get() = mood == PetMood.IDLE && !agentBusy
+
     val pcConnected: Boolean
         get() = phase == ConnectionPhase.CONNECTED || phase == ConnectionPhase.VOICE_CONNECTING ||
             phase == ConnectionPhase.VOICE_ERROR
 
     companion object {
-        const val DEFAULT_BRIDGE_ADDRESS = "192.168.31.114:8765"
+        const val DEFAULT_BRIDGE_ADDRESS = "192.168.31.113:8765"
     }
 }
 
@@ -50,6 +56,10 @@ sealed interface Event {
     data class DraftTextChanged(val value: String) : Event
 
     data object SendTextClicked : Event
+    data class ChangeIdleStyle(val style: IdleStyle) : Event
+    data class PlayMoves(val moves: List<PetMove>, val loop: Boolean = false) : Event
+    data object StopMoves : Event
+    data object PlaySignature : Event
 
     data object ClearFeedClicked : Event
 }

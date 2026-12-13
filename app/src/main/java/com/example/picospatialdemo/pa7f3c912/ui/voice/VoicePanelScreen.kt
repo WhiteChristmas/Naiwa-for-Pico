@@ -41,6 +41,7 @@ import com.example.picospatialdemo.pa7f3c912.ui.voice.components.Glyph
 import com.example.picospatialdemo.pa7f3c912.ui.voice.components.TranscriptPanel
 import com.example.picospatialdemo.pa7f3c912.ui.voice.components.VoiceIcon
 import com.example.picospatialdemo.pa7f3c912.ui.voice.components.WorkspaceBar
+import com.example.picospatialdemo.pa7f3c912.ui.voice.components.MotionPanel
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
 
@@ -53,10 +54,13 @@ fun VoicePanelScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val preferences = remember(context) { context.getSharedPreferences("voice", Context.MODE_PRIVATE) }
-    var showTasks by rememberSaveable { mutableStateOf(false) }
+    var tab by rememberSaveable { mutableStateOf(0) }
 
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         viewModel.onEvent(Event.MicPermissionUpdated(it))
+        if (it && state.phase == ConnectionPhase.CONNECTED && state.isMuted) {
+            viewModel.onEvent(Event.ToggleMuteClicked)
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -81,6 +85,9 @@ fun VoicePanelScreen(
     }
 
     val dispatch: (Event) -> Unit = { event ->
+        if (event is Event.ChangeIdleStyle) {
+            preferences.edit().putString("idleStyle", event.style.name).apply()
+        }
         if (event is Event.ServerAddressChanged) {
             preferences.edit().putString("address", event.value).apply()
         }
@@ -91,7 +98,7 @@ fun VoicePanelScreen(
     val connected = state.phase == ConnectionPhase.CONNECTED
     val status = when (state.phase) {
         ConnectionPhase.CONNECTED -> when {
-            !state.audioInput -> "文字模式"
+            !state.audioInput || !state.hasMicPermission -> "文字模式"
             state.isMuted -> "已静音"
             state.localAgent -> "本地助手"
             else -> "实时语音"
@@ -138,13 +145,15 @@ fun VoicePanelScreen(
                 onRequestMicPermission = { permissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
             )
         }
-        WorkspaceBar(state, showTasks, { showTasks = it }, dispatch)
-        TranscriptPanel(state, showTasks, dispatch, Modifier.weight(1f))
-        ControlBar(state) { event ->
-            if (event == Event.SendTextClicked && state.phase == ConnectionPhase.CONNECTED) {
-                showTasks = false
+        WorkspaceBar(state, tab, { tab = it }, dispatch)
+        if (tab == 2) {
+            MotionPanel(state, dispatch, Modifier.weight(1f))
+        } else {
+            TranscriptPanel(state, tab == 1, dispatch, Modifier.weight(1f))
+            ControlBar(state) { event ->
+                if (event == Event.SendTextClicked && state.phase == ConnectionPhase.CONNECTED) tab = 0
+                dispatch(event)
             }
-            dispatch(event)
         }
     }
 }

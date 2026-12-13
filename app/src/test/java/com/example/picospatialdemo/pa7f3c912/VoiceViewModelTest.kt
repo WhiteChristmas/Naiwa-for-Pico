@@ -5,12 +5,21 @@ import com.example.picospatialdemo.pa7f3c912.data.repository.VoiceAgentRepositor
 import com.example.picospatialdemo.pa7f3c912.domain.model.ConnectionPhase
 import com.example.picospatialdemo.pa7f3c912.domain.model.SpeakerRole
 import com.example.picospatialdemo.pa7f3c912.domain.model.VoiceBridgeEvent
+import com.example.picospatialdemo.pa7f3c912.platform.VoiceAudioEngine
 import com.example.picospatialdemo.pa7f3c912.ui.voice.Event
 import com.example.picospatialdemo.pa7f3c912.ui.voice.VoiceViewModel
+import com.example.picospatialdemo.pa7f3c912.domain.model.PetMood
+import com.example.picospatialdemo.pa7f3c912.ui.voice.components.Act
+import com.example.picospatialdemo.pa7f3c912.ui.voice.components.petAct
+import com.example.picospatialdemo.pa7f3c912.ui.voice.components.poseAt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import com.example.picospatialdemo.pa7f3c912.ui.voice.PetMove
+import com.example.picospatialdemo.pa7f3c912.platform.SpeechEnvelope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -34,7 +43,7 @@ class VoiceViewModelTest {
     fun setUp() {
         Dispatchers.setMain(testDispatcher)
         fakeRepo = FakeVoiceAgentRepository()
-        viewModel = VoiceViewModel(fakeRepo)
+        viewModel = VoiceViewModel(fakeRepo) { testDispatcher.scheduler.currentTime }
     }
 
     @After
@@ -43,12 +52,20 @@ class VoiceViewModelTest {
     }
 
     @Test
-    fun connectWithoutMicPermissionReportsError() = runTest {
+    fun connectWithoutMicPermissionAllowsTextAndLaterVoice() = runTest {
         viewModel.onEvent(Event.ConnectClicked)
+        assertEquals(viewModel.uiState.value.serverAddress, fakeRepo.lastConnectedAddress)
+        fakeRepo.emit(VoiceBridgeEvent.Status(ConnectionPhase.CONNECTED, "ready"))
         advanceUntilIdle()
-
-        assertEquals(ConnectionPhase.ERROR, viewModel.uiState.value.phase)
-        assertNull(fakeRepo.lastConnectedAddress)
+        viewModel.onEvent(Event.DraftTextChanged("查看记忆"))
+        viewModel.onEvent(Event.SendTextClicked)
+        assertEquals("查看记忆", fakeRepo.sentText)
+        viewModel.onEvent(Event.ToggleMuteClicked)
+        assertEquals(true, fakeRepo.lastMuted)
+        viewModel.onEvent(Event.MicPermissionUpdated(true))
+        viewModel.onEvent(Event.ToggleMuteClicked)
+        assertEquals(false, fakeRepo.lastMuted)
+        assertEquals(1, fakeRepo.connections)
     }
 
     @Test
@@ -208,6 +225,154 @@ class VoiceViewModelTest {
         assertTrue(viewModel.uiState.value.isPanelOpen)
         viewModel.onEvent(Event.PanelVisibilityChanged(false))
         assertFalse(viewModel.uiState.value.isPanelOpen)
+    }
+
+    @Test
+    fun idleStylesRetainBreathingAndDoNotRepeatGesturesWithinCycle() {
+        val styles = com.example.picospatialdemo.pa7f3c912.ui.voice.IdleStyle.entries
+        assertEquals(listOf("idle" to 7200L), styles.first().cycle())
+        for (style in styles) {
+            val cycle = style.cycle()
+            assertEquals("idle", cycle.first().first)
+            val gestures = cycle.filter { it.first != "idle" }
+            assertEquals(gestures.size, gestures.distinct().size)
+            gestures.forEach { (id, ms) -> assertEquals(PetMove.valueOf(id).ms, ms) }
+        }
+    }
+
+    @Test
+    fun previewCorrectsSmallClockDriftWithoutSkippingAfterSuspension() = runTest {
+        var drift = 0L
+        val model = VoiceViewModel(fakeRepo) { testDispatcher.scheduler.currentTime + drift }
+        model.onEvent(Event.PlayMoves(listOf(PetMove.nod, PetMove.hug, PetMove.fly)))
+        runCurrent()
+        drift += 80
+        advanceTimeBy(1200)
+        runCurrent()
+        assertEquals(PetMove.hug, model.uiState.value.preview?.move)
+        drift += 60000
+        advanceTimeBy(2720)
+        runCurrent()
+        assertEquals(PetMove.fly, model.uiState.value.preview?.move)
+        advanceTimeBy(2800)
+        assertEquals(PetMove.fly, model.uiState.value.preview?.move)
+        advanceUntilIdle()
+        assertNull(model.uiState.value.preview)
+    }
+
+    @Test
+    fun previewRepeatsAndYieldsToSpeech() = runTest {
+        runCurrent()
+        viewModel.onEvent(Event.DraftTextChanged("保留"))
+        viewModel.onEvent(Event.PlayMoves(listOf(PetMove.wave, PetMove.wave), loop = true))
+        runCurrent()
+        val first = checkNotNull(viewModel.uiState.value.preview)
+        advanceTimeBy(2400)
+        runCurrent()
+        val second = checkNotNull(viewModel.uiState.value.preview)
+        assertEquals(2, second.number)
+        assertTrue(second.serial > first.serial)
+        advanceTimeBy(2400)
+        runCurrent()
+        assertEquals(1, viewModel.uiState.value.preview?.number)
+        fakeRepo.emit(VoiceBridgeEvent.Pet(PetMood.LISTENING))
+        runCurrent()
+        viewModel.onEvent(Event.PlayMoves(PetMove.demo))
+        advanceUntilIdle()
+        assertNull(viewModel.uiState.value.preview)
+        assertEquals("保留", viewModel.uiState.value.draftText)
+        assertTrue(viewModel.uiState.value.transcripts.isEmpty())
+    }
+
+    @Test
+    fun previewCanBeReplacedStoppedAndRestored() = runTest {
+        val moves = PetMove.restore("wave,invalid,clap")
+        assertEquals(listOf(PetMove.wave, PetMove.clap), moves)
+        assertEquals(12, PetMove.restore("wave,".repeat(99)).size)
+        assertTrue(PetMove.restore("").isEmpty())
+        viewModel.onEvent(Event.PlayMoves(moves, loop = true))
+        runCurrent()
+        viewModel.onEvent(Event.PlayMoves(listOf(PetMove.hug)))
+        runCurrent()
+        assertEquals(PetMove.hug, viewModel.uiState.value.preview?.move)
+        advanceUntilIdle()
+        assertNull(viewModel.uiState.value.preview)
+        viewModel.onEvent(Event.PlayMoves(moves, loop = true))
+        runCurrent()
+        viewModel.onEvent(Event.StopMoves)
+        advanceUntilIdle()
+        assertNull(viewModel.uiState.value.preview)
+    }
+
+    @Test
+    fun mouthUsesPlaybackPositionAndClearsOnFlush() {
+        val meter = SpeechEnvelope()
+        val silence = ByteArray(960)
+        meter.append(silence, 0, 960)
+        val tone = ByteArray(960) { if (it % 2 == 1) -24 else 0 }
+        meter.append(tone, 0, 244)
+        meter.append(tone, 244, 716)
+        assertEquals(0f, meter.level(479))
+        assertEquals(1f, meter.level(480))
+        assertEquals(0f, meter.level(960))
+        repeat(258) { meter.append(silence, 0, 960) }
+        assertEquals(0f, meter.level(480))
+        meter.reset()
+        meter.append(tone, 0, 66)
+        assertEquals(1f, meter.level(10))
+        meter.reset()
+        assertEquals(0f, meter.level(10))
+    }
+
+    @Test
+    fun requestedGestureEndsWhenListeningResumes() = runTest {
+        fakeRepo.emit(VoiceBridgeEvent.Pet(PetMood.HAPPY, "bow"))
+        advanceUntilIdle()
+        assertEquals("bow", viewModel.uiState.value.action)
+        fakeRepo.emit(VoiceBridgeEvent.Pet(PetMood.LISTENING))
+        advanceUntilIdle()
+        assertNull(viewModel.uiState.value.action)
+        assertEquals(PetMood.LISTENING, viewModel.uiState.value.mood)
+    }
+
+    @Test
+    fun performanceTracksTwoBeatsAndResetsOnInterrupt() {
+        val line = "嘎嘎滴辣虾！"
+        assertEquals(Act.GAGA, petAct(PetMood.SPEAKING, line, null))
+        assertEquals(Act.GAGA, petAct(PetMood.IDLE, "", "naiwa-gaga.wav"))
+        assertEquals(Act.LISTEN, petAct(PetMood.LISTENING, line, null))
+        assertEquals(Act.DANCE, petAct(PetMood.SPEAKING, "左扭扭，右扭扭，$line", null))
+        assertTrue(poseAt(Act.GAGA, 90).yaw > 0 && poseAt(Act.GAGA, 275).yaw < 0)
+        assertTrue(poseAt(Act.GAGA, 1000).lift > 20)
+        assertEquals(0f, poseAt(Act.GAGA, 1300).lift)
+    }
+
+    @Test
+    fun tapPreservesUnsentDraft() = runTest {
+        viewModel.onEvent(Event.DraftTextChanged("未发送"))
+        fakeRepo.emit(VoiceBridgeEvent.Status(ConnectionPhase.CONNECTED, "ready"))
+        advanceUntilIdle()
+        viewModel.onEvent(Event.PlaySignature)
+        assertEquals("说口头禅", fakeRepo.sentText)
+        assertEquals("未发送", viewModel.uiState.value.draftText)
+    }
+
+    @Test
+    fun audioEngineFadeInSmoothsLeadingEdgeWithoutMutatingInput() {
+        val sampleCount = 600
+        val pcm = ByteArray(sampleCount * 2)
+        for (i in 0 until sampleCount) {
+            pcm[i * 2] = (10000 and 0xFF).toByte()
+            pcm[i * 2 + 1] = ((10000 shr 8) and 0xFF).toByte()
+        }
+        val faded = VoiceAudioEngine.applyFadeInPcm16(pcm, sampleRate = 24000, fadeMs = 15)
+        val firstSample = ((faded[1].toInt() shl 8) or (faded[0].toInt() and 0xFF))
+        val tailIdx = (sampleCount - 1) * 2
+        val lastSample = ((faded[tailIdx + 1].toInt() shl 8) or (faded[tailIdx].toInt() and 0xFF))
+        val origFirst = ((pcm[1].toInt() shl 8) or (pcm[0].toInt() and 0xFF))
+        assertEquals(0, firstSample)
+        assertEquals(10000, lastSample)
+        assertEquals(10000, origFirst)
     }
 }
 

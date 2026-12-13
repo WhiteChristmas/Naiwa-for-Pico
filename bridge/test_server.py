@@ -71,7 +71,7 @@ class BridgeHelpersTest(unittest.TestCase):
             workspace_tools.resolve_workspace_path(self.workspace, "../../Windows/System32")
 
     def test_naiwa_voice(self) -> None:
-        for setting, expected in [("", "Leda"), (" Kore ", "Kore")]:
+        for setting, expected in [("", "Puck"), (" Kore ", "Kore")]:
             with patch.dict("os.environ", {"NAIWA_VOICE": setting}):
                 config = server.build_live_config()
                 self.assertIn("奶蛙", config.system_instruction.parts[0].text)

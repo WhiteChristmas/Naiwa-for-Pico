@@ -8,6 +8,10 @@ import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import kotlin.concurrent.thread
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Handles 16 kHz mono PCM microphone capture and 24 kHz mono PCM playback
@@ -25,18 +29,36 @@ class VoiceAudioEngine {
     private var recordThread: Thread? = null
     private var audioRecord: AudioRecord? = null
     private var echoCanceler: AcousticEchoCanceler? = null
-    private var audioTrack: AudioTrack? = null
+    private val envelope = SpeechEnvelope()
 
+    fun speechLevel(): Float {
+        val track = audioTrack ?: return 0f
+        return runCatching { envelope.level(track.playbackHeadPosition) }.getOrDefault(0f)
+    }
+
+    @Volatile private var audioTrack: AudioTrack? = null
+    private var needsFadeIn = true
+    private var lastWriteElapsedNs = 0L
+    private var carryByte: Byte? = null
+
+    private var captureOnDemand: (() -> Unit)? = null
+
+    @Synchronized
     fun setMuted(value: Boolean) {
         muted = value
+        if (value) stopCapture() else if (!capturing) captureOnDemand?.invoke()
     }
 
     @SuppressLint("MissingPermission")
+    @Synchronized
     fun start(audioInput: Boolean = true, onMicChunk: (ByteArray) -> Unit, onError: (String) -> Unit) {
         stop()
-        if (!initPlayback(onError)) return
-        if (audioInput && !initCapture(onMicChunk, onError)) {
-            releasePlayback()
+        initPlayback(onError)
+        if (audioInput) {
+            captureOnDemand = {
+                if (!initCapture(onMicChunk, onError)) stopCapture()
+            }
+            if (!muted) captureOnDemand?.invoke()
         }
     }
 
@@ -66,9 +88,12 @@ class VoiceAudioEngine {
                 .setBufferSizeInBytes(minBuffer * 2)
                 .build()
 
-            track.play()
             synchronized(playbackLock) {
+                envelope.reset()
                 audioTrack = track
+                needsFadeIn = true
+                lastWriteElapsedNs = 0L
+                carryByte = null
             }
             true
         } catch (t: Throwable) {
@@ -99,22 +124,39 @@ class VoiceAudioEngine {
                 return false
             }
 
+            audioRecord = recorder
             if (AcousticEchoCanceler.isAvailable()) {
                 echoCanceler = AcousticEchoCanceler.create(recorder.audioSessionId)?.apply {
                     enabled = true
                 }
             }
 
-            audioRecord = recorder
             capturing = true
             recorder.startRecording()
 
             recordThread = thread(start = true, name = "pico-voice-mic") {
                 val buffer = ByteArray(CHUNK_BYTES)
-                while (capturing) {
+                var warmupRemaining = MIC_WARMUP_BYTES
+                var fadeFirstChunk = true
+                while (capturing && audioRecord === recorder) {
                     val read = recorder.read(buffer, 0, buffer.size)
-                    if (read > 0 && !muted) {
-                        onMicChunk(buffer.copyOf(read))
+                    if (!capturing || audioRecord !== recorder || read < 0) break
+                    if (read > 0) {
+                        if (warmupRemaining > 0) {
+                            warmupRemaining -= read
+                            continue
+                        }
+                        if (!muted) {
+                            val chunk = buffer.copyOf(read)
+                            if (fadeFirstChunk) {
+                                fadeFirstChunk = false
+                                onMicChunk(applyFadeInPcm16(chunk, INPUT_SAMPLE_RATE, FADE_IN_MS))
+                            } else {
+                                onMicChunk(chunk)
+                            }
+                        } else {
+                            fadeFirstChunk = true
+                        }
                     }
                 }
             }
@@ -126,58 +168,153 @@ class VoiceAudioEngine {
     }
 
     fun playPcmChunk(pcm24kMono: ByteArray) {
+        if (pcm24kMono.isEmpty()) return
         synchronized(playbackLock) {
             val track = audioTrack ?: return
-            if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                track.play()
+            val aligned = alignPcm16Locked(pcm24kMono)
+            if (aligned.isEmpty()) return
+
+            val nowNs = System.nanoTime()
+            val isNewUtterance = needsFadeIn ||
+                track.playState != AudioTrack.PLAYSTATE_PLAYING ||
+                (lastWriteElapsedNs != 0L && nowNs - lastWriteElapsedNs > IDLE_GAP_NS)
+
+            val payload = if (isNewUtterance) {
+                track.setVolume(1f)
+                // Prime the empty streaming buffer before starting the output device.
+                if (!track.writeFully(LEAD_IN_SILENCE)) return
+                if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                    track.play()
+                }
+                needsFadeIn = false
+                applyFadeInPcm16(aligned, OUTPUT_SAMPLE_RATE, FADE_IN_MS)
+            } else {
+                aligned
             }
-            track.write(pcm24kMono, 0, pcm24kMono.size)
+
+            needsFadeIn = !track.writeFully(payload)
+            lastWriteElapsedNs = System.nanoTime()
         }
+    }
+
+    private fun AudioTrack.writeFully(bytes: ByteArray): Boolean {
+        var offset = 0
+        while (offset < bytes.size) {
+            val written = write(bytes, offset, minOf(960, bytes.size - offset), AudioTrack.WRITE_BLOCKING)
+            if (written <= 0) return false
+            envelope.append(bytes, offset, written)
+            offset += written
+        }
+        return true
     }
 
     fun clearPlayback() {
         synchronized(playbackLock) {
             val track = audioTrack ?: return
-            runCatching {
-                track.pause()
-                track.flush()
-                track.play()
-            }
+            fadeOutAndFlushLocked(track)
+            needsFadeIn = true
+            lastWriteElapsedNs = 0L
+            carryByte = null
         }
     }
 
+    @Synchronized
     fun stop() {
+        captureOnDemand = null
+        stopCapture()
+        releasePlayback()
+    }
+
+    private fun stopCapture() {
         capturing = false
+        runCatching { audioRecord?.stop() }
         recordThread?.join(300)
         recordThread = null
 
         runCatching { echoCanceler?.release() }
         echoCanceler = null
 
-        runCatching {
-            audioRecord?.stop()
-            audioRecord?.release()
-        }
+        runCatching { audioRecord?.release() }
         audioRecord = null
-
-        releasePlayback()
     }
 
     private fun releasePlayback() {
         synchronized(playbackLock) {
-            runCatching {
-                audioTrack?.pause()
-                audioTrack?.flush()
-                audioTrack?.stop()
-                audioTrack?.release()
+            val track = audioTrack
+            if (track != null) {
+                fadeOutAndFlushLocked(track)
+                runCatching {
+                    track.stop()
+                    track.release()
+                }
             }
             audioTrack = null
+            needsFadeIn = true
+            lastWriteElapsedNs = 0L
+            carryByte = null
         }
+    }
+
+    private fun fadeOutAndFlushLocked(track: AudioTrack) {
+        runCatching {
+            if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                track.setVolume(0f)
+                Thread.sleep(FADE_OUT_WAIT_MS)
+                track.pause()
+            }
+            track.flush()
+            envelope.reset()
+        }
+    }
+
+    private fun alignPcm16Locked(input: ByteArray): ByteArray {
+        val prev = carryByte
+        val combined = if (prev != null) {
+            carryByte = null
+            ByteArray(input.size + 1).apply {
+                this[0] = prev
+                System.arraycopy(input, 0, this, 1, input.size)
+            }
+        } else {
+            input
+        }
+        if (combined.size % 2 == 1) {
+            carryByte = combined[combined.lastIndex]
+            return combined.copyOf(combined.size - 1)
+        }
+        return combined
     }
 
     companion object {
         private const val INPUT_SAMPLE_RATE = 16000
         private const val OUTPUT_SAMPLE_RATE = 24000
         private const val CHUNK_BYTES = 3200 // 100 ms of 16 kHz 16-bit LE mono PCM
+        private const val MIC_WARMUP_BYTES = CHUNK_BYTES // discard first 100 ms mic bias pop
+        private const val FADE_IN_MS = 15
+        private const val FADE_OUT_WAIT_MS = 20L
+        private const val IDLE_GAP_NS = 250_000_000L
+        private val LEAD_IN_SILENCE = ByteArray((OUTPUT_SAMPLE_RATE * 15 / 1000) * 2)
+
+        internal fun applyFadeInPcm16(
+            pcm: ByteArray,
+            sampleRate: Int = OUTPUT_SAMPLE_RATE,
+            fadeMs: Int = FADE_IN_MS,
+        ): ByteArray {
+            val sampleCount = pcm.size / 2
+            val fadeSamples = min(sampleRate * fadeMs / 1000, sampleCount)
+            if (fadeSamples <= 1) return pcm
+            val out = pcm.copyOf()
+            val denom = (fadeSamples - 1).toDouble()
+            for (i in 0 until fadeSamples) {
+                val lo = out[i * 2].toInt() and 0xFF
+                val hi = out[i * 2 + 1].toInt()
+                val sample = (hi shl 8) or lo
+                val gain = 0.5 * (1.0 - cos(PI * i / denom))
+                val scaled = (sample * gain).roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                out[i * 2] = (scaled and 0xFF).toByte()
+                out[i * 2 + 1] = ((scaled shr 8) and 0xFF).toByte()
+            }
+            return out
+        }
     }
 }

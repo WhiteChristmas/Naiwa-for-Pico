@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 
 class VoiceViewModel(
     private val repository: VoiceAgentRepository,
+    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(VoiceUiState())
@@ -40,20 +41,61 @@ class VoiceViewModel(
         }
     }
 
+    fun speechLevel() = repository.speechLevel()
+
+    private var performance: Job? = null
+    private var step = 0L
+
+    private fun stopMoves() {
+        performance?.cancel()
+        performance = null
+        _uiState.update { it.copy(preview = null) }
+    }
+
+    private fun playMoves(event: Event.PlayMoves) {
+        if (!_uiState.value.canPreview || event.moves.isEmpty()) return
+        val moves = event.moves.take(PetMove.LIMIT)
+        stopMoves()
+        performance = viewModelScope.launch {
+            var deadline = nowMs()
+            do {
+                moves.forEachIndexed { index, move ->
+                    val preview = Preview(move, index + 1, moves.size, ++step)
+                    _uiState.update { it.copy(preview = preview) }
+                    // Compensate small scheduler delays. After suspension, resume
+                    // at normal speed instead of racing through missed gestures.
+                    deadline = maxOf(deadline, nowMs() - 150) + move.ms
+                    delay(deadline - nowMs())
+                }
+            } while (event.loop)
+            _uiState.update { it.copy(preview = null) }
+        }
+    }
+
     fun onEvent(event: Event) {
+        if (event == Event.StartListeningClicked || event == Event.DisconnectClicked ||
+            event == Event.SendTextClicked || event == Event.PlaySignature) stopMoves()
         when (event) {
+            is Event.ChangeIdleStyle -> _uiState.update { it.copy(idleStyle = event.style) }
+            is Event.PlayMoves -> playMoves(event)
+            Event.StopMoves -> stopMoves()
             is Event.ServerAddressChanged -> {
                 _uiState.update { it.copy(serverAddress = event.value) }
             }
 
             is Event.MicPermissionUpdated -> {
-                _uiState.update { it.copy(hasMicPermission = event.granted) }
+                val mute = !event.granted && connectionRequested
+                if (mute) repository.setMuted(true)
+                _uiState.update {
+                    it.copy(hasMicPermission = event.granted, isMuted = it.isMuted || mute)
+                }
             }
 
             Event.ConnectClicked -> connectWithMicCheck(unmute = false)
 
             Event.StartListeningClicked -> {
                 val state = _uiState.value
+                if (!state.hasMicPermission || !state.audioInput) return
                 when (state.phase) {
                     ConnectionPhase.DISCONNECTED, ConnectionPhase.ERROR -> connectWithMicCheck(unmute = true)
                     ConnectionPhase.VOICE_ERROR -> {
@@ -94,7 +136,9 @@ class VoiceViewModel(
             }
 
             Event.ToggleMuteClicked -> {
-                val nextMuted = !_uiState.value.isMuted
+                val state = _uiState.value
+                if (state.isMuted && (!state.hasMicPermission || !state.audioInput)) return
+                val nextMuted = !state.isMuted
                 _uiState.update { it.copy(isMuted = nextMuted) }
                 repository.setMuted(nextMuted)
             }
@@ -105,6 +149,13 @@ class VoiceViewModel(
 
             is Event.DraftTextChanged -> {
                 _uiState.update { it.copy(draftText = event.value) }
+            }
+
+            Event.PlaySignature -> {
+                val state = _uiState.value
+                if (state.phase == ConnectionPhase.CONNECTED && state.mood == PetMood.IDLE) {
+                    repository.sendText("说口头禅")
+                }
             }
 
             Event.SendTextClicked -> {
@@ -125,19 +176,13 @@ class VoiceViewModel(
 
     private fun connectWithMicCheck(unmute: Boolean) {
         val state = _uiState.value
-        if (!state.hasMicPermission) {
-            _uiState.update {
-                it.copy(
-                    phase = ConnectionPhase.ERROR,
-                    statusDetail = "请先允许奶蛙使用麦克风。",
-                )
-            }
-            return
-        }
         reconnect?.cancel()
         connectionRequested = true
         attempts = 0
-        if (unmute && state.isMuted) {
+        if (!state.hasMicPermission) {
+            _uiState.update { it.copy(isMuted = true) }
+            repository.setMuted(true)
+        } else if (unmute && state.isMuted) {
             _uiState.update { it.copy(isMuted = false) }
             repository.setMuted(false)
         }
@@ -147,6 +192,7 @@ class VoiceViewModel(
     private fun handleBridgeEvent(event: VoiceBridgeEvent) {
         when (event) {
             is VoiceBridgeEvent.Status -> {
+                if (event.agentBusy) stopMoves()
                 val lost = event.phase == ConnectionPhase.DISCONNECTED || event.phase == ConnectionPhase.ERROR
                 val retry = lost && connectionRequested && attempts < 3
                 if (event.phase == ConnectionPhase.CONNECTED || event.phase == ConnectionPhase.VOICE_ERROR) {
@@ -168,6 +214,7 @@ class VoiceViewModel(
                         localAgent = !lost && it.localAgent,
                         audioInput = lost || it.audioInput,
                         mood = if (event.agentBusy) PetMood.THINKING else PetMood.IDLE,
+                        action = null,
                         agentBusy = event.agentBusy,
                         toolActivities = if (event.phase == ConnectionPhase.DISCONNECTED ||
                             event.phase == ConnectionPhase.ERROR
@@ -185,11 +232,16 @@ class VoiceViewModel(
             }
 
             is VoiceBridgeEvent.Pet -> {
+                if (event.mood != PetMood.IDLE || event.action != null) stopMoves()
                 val busy = event.mood in setOf(PetMood.RECOGNIZING, PetMood.THINKING, PetMood.WORKING)
-                _uiState.update { it.copy(mood = event.mood, agentBusy = busy) }
+                _uiState.update {
+                    it.copy(mood = event.mood, action = event.action, agentBusy = busy,
+                        actionSerial = if (event.action == null) it.actionSerial else it.actionSerial + 1)
+                }
             }
 
             is VoiceBridgeEvent.Transcript -> {
+                stopMoves()
                 _uiState.update { state ->
                     val current = state.transcripts
                     val last = current.lastOrNull()
@@ -254,6 +306,7 @@ class VoiceViewModel(
     private fun nextId(): Long = nextMessageId++
 
     override fun onCleared() {
+        stopMoves()
         reconnect?.cancel()
         repository.release()
         super.onCleared()

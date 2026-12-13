@@ -2,12 +2,7 @@ package com.example.picospatialdemo.pa7f3c912.ui.voice.components
 
 import android.media.MediaPlayer
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -66,6 +61,9 @@ import kotlinx.coroutines.delay
 @Composable
 fun MascotStage(
     state: VoiceUiState,
+    speechLevel: () -> Float,
+    onStopPreview: () -> Unit,
+    onSignature: () -> Unit,
     onStartListening: () -> Unit,
     onTogglePanel: () -> Unit,
     onExitApp: () -> Unit,
@@ -73,28 +71,38 @@ fun MascotStage(
 ) {
     val assets = LocalContext.current.assets
     val files = remember(assets) { assets.list("").orEmpty().toSet() }
-    val avatar = if ("naiwa-refined.glb" in files) "naiwa-refined.glb" else "naiwa.glb"
-    val canLaugh = "nailong-laugh.mp3" in files && state.mood == PetMood.IDLE &&
-        (state.phase != ConnectionPhase.CONNECTED || state.isMuted)
-    var laughing by remember(canLaugh) { mutableStateOf(false) }
-
-    if (laughing) {
-        DisposableEffect(assets) {
+    var rigFailed by remember { mutableStateOf(false) }
+    val avatar = when {
+        !rigFailed && RIG in files -> RIG
+        "naiwa-refined.glb" in files -> "naiwa-refined.glb"
+        else -> "naiwa.glb"
+    }
+    val online = state.phase == ConnectionPhase.CONNECTED && state.audioInput && !state.isMuted
+    val clips = remember(files) { listOf("naiwa-gaga.wav", "nailong-laugh.mp3").filter { it in files } }
+    val canPerform = state.mood == PetMood.IDLE && (online || clips.isNotEmpty())
+    var nextClip by remember { mutableStateOf(0) }
+    var playing by remember(canPerform, online, state.preview != null) { mutableStateOf<String?>(null) }
+    // The bridge owns speech when its microphone is live. A second local
+    // player would feed its own voice into the recognizer.
+    val offlineCue = state.preview?.move?.name == "gaga" && !online && "naiwa-gaga.wav" in files
+    val clip = if (offlineCue) "naiwa-gaga.wav" else playing
+    if (clip != null) {
+        DisposableEffect(assets, clip, state.preview?.serial) {
             val player = MediaPlayer()
             runCatching {
-                assets.openFd("nailong-laugh.mp3").use { fd ->
+                assets.openFd(clip).use { fd ->
                     player.setDataSource(fd.fileDescriptor, fd.startOffset, fd.length)
                 }
                 player.setOnPreparedListener { it.start() }
-                player.setOnCompletionListener { laughing = false }
-                player.setOnErrorListener { _, _, _ -> laughing = false; true }
+                player.setOnCompletionListener { playing = null }
+                player.setOnErrorListener { _, _, _ -> playing = null; true }
                 player.prepareAsync()
-            }.onFailure { laughing = false }
+            }.onFailure { playing = null }
             onDispose { player.release() }
         }
-        LaunchedEffect(Unit) {
+        if (!offlineCue) LaunchedEffect(clip) {
             delay(2400)
-            laughing = false
+            playing = null
         }
     }
 
@@ -107,7 +115,7 @@ fun MascotStage(
     ) {
         MascotSubtitleArea(
             state = state,
-            laughing = laughing,
+            clip = clip,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(108.dp),
@@ -115,10 +123,22 @@ fun MascotStage(
 
         MascotModelViewport(
             state = state,
+            onRigError = { rigFailed = true },
             avatar = avatar,
-            canLaugh = canLaugh,
-            laughing = laughing,
-            onToggleLaugh = { laughing = !laughing },
+            canPerform = canPerform || state.preview != null,
+            speechLevel = speechLevel,
+            clip = clip,
+            onTap = {
+                when {
+                    state.preview != null -> onStopPreview()
+                    online -> onSignature()
+                    playing != null -> playing = null
+                    else -> {
+                        playing = clips[nextClip]
+                        nextClip = (nextClip + 1) % clips.size
+                    }
+                }
+            },
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
@@ -136,12 +156,12 @@ fun MascotStage(
 @Composable
 private fun MascotSubtitleArea(
     state: VoiceUiState,
-    laughing: Boolean,
+    clip: String?,
     modifier: Modifier = Modifier,
 ) {
     val colors = PicoTheme.colorScheme
-    val subtitleText = resolveMascotSubtitle(state, laughing)
-    val badgeLabel = resolveMascotBadge(state, laughing)
+    val subtitleText = if (clip == "naiwa-gaga.wav" || state.action == "gaga") "嘎嘎滴辣虾！" else resolveMascotSubtitle(state, clip != null)
+    val badgeLabel = resolveMascotBadge(state, clip != null)
     val dotColor = when {
         state.phase == ConnectionPhase.ERROR || state.mood == PetMood.ERROR -> colors.error
         state.phase == ConnectionPhase.CONNECTING || state.phase == ConnectionPhase.VOICE_ERROR -> colors.alert
@@ -203,82 +223,75 @@ private fun MascotSubtitleArea(
 @Composable
 private fun MascotModelViewport(
     state: VoiceUiState,
+    speechLevel: () -> Float,
+    onRigError: () -> Unit,
     avatar: String,
-    canLaugh: Boolean,
-    laughing: Boolean,
-    onToggleLaugh: () -> Unit,
+    canPerform: Boolean,
+    clip: String?,
+    onTap: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val speaking = state.mood == PetMood.SPEAKING
-    val tilt by animateFloatAsState(
-        targetValue = when (state.mood) {
-            PetMood.LISTENING -> -8f
-            PetMood.RECOGNIZING, PetMood.THINKING -> 7f
-            PetMood.ERROR -> -12f
-            else -> 0f
-        },
-        animationSpec = tween(280),
-        label = "petTilt",
-    )
-    val infiniteTransition = rememberInfiniteTransition(label = "avatarAnim")
-    val floatY by infiniteTransition.animateFloat(
-        initialValue = -6f,
-        targetValue = 6f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "floatY",
-    )
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 1.0f,
-        targetValue = if (laughing || speaking || state.agentBusy) 1.05f else 1.015f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = when {
-                    laughing -> 125
-                    speaking -> 210
-                    state.agentBusy -> 450
-                    else -> 1800
-                },
-                easing = FastOutSlowInEasing,
-            ),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "pulseScale",
-    )
+    val act = petAct(state.mood, state.liveSubtitle, clip)
+    var pose by remember { mutableStateOf(Pose()) }
+    LaunchedEffect(act, avatar) {
+        // The rig owns its motion. Keep the old stage transforms for unrigged assets.
+        if (avatar == RIG) return@LaunchedEffect
+        val initial = pose
+        val start = withFrameNanos { it }
+        var previous = -32L
+        while (true) {
+            val elapsed = withFrameNanos { (it - start) / 1_000_000L }
+            if (elapsed - previous < 30) continue
+            previous = elapsed
+            val transition = if (act == Act.GAGA) 65f else 180f
+            pose = initial.toward(poseAt(act, elapsed), (elapsed / transition).coerceAtMost(1f))
+        }
+    }
 
     Box(
-        modifier = modifier.clickable(enabled = canLaugh, onClickLabel = "播放奶蛙笑声", onClick = onToggleLaugh),
+        modifier = modifier.clickable(enabled = canPerform, onClickLabel = "奶蛙表演", onClick = onTap),
         contentAlignment = Alignment.Center,
     ) {
         SpatialModelView(
             modifier = Modifier
-                .rotate3D(tilt, RotationAxis3D(0f, 0f, 1f))
-                .rotate3D(if (avatar == "naiwa-refined.glb") 73f else 50f, RotationAxis3D(0f, 1f, 0f))
+                .rotate3D(pose.roll, RotationAxis3D(0f, 0f, 1f))
+                .rotate3D(pose.pitch, RotationAxis3D(1f, 0f, 0f))
+                .rotate3D((when (avatar) {
+                    RIG -> 22.58f
+                    "naiwa-refined.glb" -> 73f
+                    else -> 50f
+                }) + pose.yaw, RotationAxis3D(0f, 1f, 0f))
                 .size(320.dp)
                 .depth(240.dp)
                 .graphicsLayer {
-                    translationY = when {
-                        state.mood == PetMood.HAPPY -> -18.dp.toPx()
-                        speaking || laughing -> -(pulseScale - 1f) * 120.dp.toPx()
-                        else -> floatY
-                    }
-                    scaleX = pulseScale
-                    scaleY = pulseScale
+                    translationX = pose.side.dp.toPx()
+                    translationY = -pose.lift.dp.toPx()
+                    scaleX = pose.scale
+                    scaleY = pose.scale
                 },
             source = Source.assets(avatar),
             resizability = Resizability.FitInside,
         ) { modelState ->
             when (modelState) {
                 is ModelLoadingState.Loading -> CircularProgressIndicator()
-                is ModelLoadingState.Error -> Text(
+                is ModelLoadingState.Error -> if (avatar == RIG) {
+                    LaunchedEffect(Unit) {
+                        android.util.Log.w("NaiwaRig", "Load failed: ${modelState.reason}")
+                        onRigError()
+                    }
+                } else Text(
                     text = "模型加载失败 ${modelState.reason}",
                     style = PicoTheme.typography.bodySmall,
                     color = PicoTheme.colorScheme.error,
                 )
 
-                is ModelLoadingState.Success -> Model(model = modelState.model)
+                is ModelLoadingState.Success -> {
+                    Model(model = modelState.model)
+                    if (avatar == RIG) {
+                        PlayPet(modelState.model, act, state.preview?.move?.name ?: state.action,
+                            state.preview?.serial ?: state.actionSerial, state.idleStyle, speechLevel, onRigError)
+                    }
+                }
             }
         }
     }
@@ -293,11 +306,14 @@ private fun MascotFootDock(
 ) {
     val colors = PicoTheme.colorScheme
     val shape = RoundedCornerShape(30.dp)
-    val listeningActive = state.phase == ConnectionPhase.CONNECTED && !state.isMuted && state.audioInput
+    val textOnly = state.phase == ConnectionPhase.CONNECTED && !state.audioInput
+    val listeningActive = state.phase == ConnectionPhase.CONNECTED && !state.isMuted &&
+        state.audioInput && state.hasMicPermission
     val connecting = state.phase == ConnectionPhase.CONNECTING || state.phase == ConnectionPhase.VOICE_CONNECTING
     val voiceError = state.phase == ConnectionPhase.VOICE_ERROR
 
     val listenLabel = when {
+        textOnly -> "文字模式"
         listeningActive -> "正在听…"
         connecting -> "连接中…"
         voiceError -> "重试语音"
@@ -331,6 +347,7 @@ private fun MascotFootDock(
     ) {
         Button(
             onClick = onStartListening,
+            enabled = !textOnly,
             size = ButtonDefaults.Regular,
             colors = listenColors,
             leadingIcon = {
@@ -377,6 +394,7 @@ private fun MascotFootDock(
 }
 
 private fun resolveMascotSubtitle(state: VoiceUiState, laughing: Boolean): String = when {
+    state.preview != null -> "${state.preview.move.label}  ·  ${state.preview.number} / ${state.preview.total}"
     laughing -> "哈哈哈哈~"
     state.liveSubtitle.isNotBlank() -> state.liveSubtitle
     state.phase == ConnectionPhase.ERROR || state.phase == ConnectionPhase.VOICE_ERROR -> state.statusDetail
@@ -392,6 +410,7 @@ private fun resolveMascotSubtitle(state: VoiceUiState, laughing: Boolean): Strin
 }
 
 private fun resolveMascotBadge(state: VoiceUiState, laughing: Boolean): String = when {
+    state.preview != null -> "点我停止"
     laughing -> "奶蛙"
     state.phase == ConnectionPhase.ERROR || state.phase == ConnectionPhase.VOICE_ERROR -> "奶蛙 · 异常"
     state.phase == ConnectionPhase.CONNECTING || state.phase == ConnectionPhase.VOICE_CONNECTING -> "奶蛙 · 连接中"

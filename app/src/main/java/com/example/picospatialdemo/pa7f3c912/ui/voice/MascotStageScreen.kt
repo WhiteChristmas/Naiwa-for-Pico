@@ -47,6 +47,8 @@ fun MascotStageScreen(
     }
 
     LaunchedEffect(Unit) {
+        val savedStyle = preferences.getString("idleStyle", null)
+        IdleStyle.entries.find { it.name == savedStyle }?.let { viewModel.onEvent(Event.ChangeIdleStyle(it)) }
         preferences.getString("address", null)?.let { viewModel.onEvent(Event.ServerAddressChanged(it)) }
         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
@@ -67,6 +69,9 @@ fun MascotStageScreen(
 
     MascotStage(
         state = state,
+        speechLevel = viewModel::speechLevel,
+        onStopPreview = { viewModel.onEvent(Event.StopMoves) },
+        onSignature = { viewModel.onEvent(Event.PlaySignature) },
         modifier = modifier,
         onStartListening = {
             if (!state.hasMicPermission) {

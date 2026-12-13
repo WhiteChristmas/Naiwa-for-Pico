@@ -5,7 +5,10 @@ import time
 import uuid
 from collections import deque
 
-from speech import Endpoint
+from commands import (
+    GESTURES, HELP, PERFORMANCES, gesture_sequence, local_reply, normalize_cue, pet_reply, reply_gesture,
+)
+from speech import Endpoint, play_reply
 
 
 class AgentSession:
@@ -19,6 +22,7 @@ class AgentSession:
         self.execute = execute
         self.history = deque(maxlen=12)
         self.tasks = set()
+        self.last_task = None
         self.turn = None
         self.listening = False
         self.endpoint = None
@@ -58,6 +62,9 @@ class AgentSession:
         except Exception as exc:
             result = {"error": type(exc).__name__}
         error = "error" in result or result.get("exit_code", 0) != 0
+        if name != "local_time":
+            label = "Codex 任务" if name == "run_codex_task" else "电脑任务"
+            self.last_task = label + ("执行失败，请查看任务面板。" if error else "已完成，结果在任务面板里。")
         output = result.get("error") or result.get("stdout") or result.get("stderr")
         if not output:
             output = json.dumps(result, ensure_ascii=False)
@@ -70,17 +77,53 @@ class AgentSession:
         try:
             if samples is not None:
                 await self.mood("recognizing")
-                text = await asyncio.to_thread(self.recognizer.recognize, samples)
+                try:
+                    text = await asyncio.to_thread(self.recognizer.recognize, samples)
+                except Exception:
+                    await self.emit("transcript", role="system", text="语音识别失败，可以再说一次或打字。")
+                    return
             if not text:
                 return
             await self.emit("transcript", role="user", text=text)
+            if normalize_cue(text) in ("停止表演", "停止动作", "别跳了", "/stop"):
+                await self.emit("transcript", role="agent", text="好，停下啦。")
+                return
+            actions = gesture_sequence(text)
+            if actions:
+                caption = GESTURES[actions[0]][1] if len(actions) == 1 else "看我来一套！"
+                if actions[-1] == "gaga":
+                    caption = "看我来一套，最后送你一句口头禅！"
+                await self.emit("transcript", role="agent", text=caption)
+                for action in actions:
+                    if action in PERFORMANCES:
+                        try:
+                            audio = await self.speaker.synthesize(PERFORMANCES[action], local=True)
+                        except Exception:
+                            audio = b""
+                        await self.emit("pet", state="happy", action=action)
+                        if audio:
+                            await play_reply(audio, self.ws.send)
+                        else:
+                            await asyncio.sleep(1.32 if action == "gaga" else 3.05)
+                    else:
+                        await self.emit("pet", state="happy", action=action)
+                        await asyncio.sleep(GESTURES[action][0])
+                return
             await self.mood("thinking")
-            reply = self.memory.command(text)
-            local = reply is not None
-            if local:
+            performance = pet_reply(text)
+            reply = None if performance else await asyncio.to_thread(self.memory.command, text)
+            if reply is not None:
                 self.history.clear()
-            else:
-                reply = await self.brain.answer(self.history, text, self.memory.facts(), self.run_tool)
+            elif not performance:
+                reply = await local_reply(text, self.run_tool, len(self.tasks), self.last_task)
+            local = reply is not None or self.brain is None or performance is not None
+            if performance:
+                reply = performance
+            elif reply is None and self.brain is None:
+                reply = "当前仅支持本地指令。" + HELP
+            elif not local:
+                facts = await asyncio.to_thread(self.memory.facts)
+                reply = await self.brain.answer(self.history, text, facts, self.run_tool)
                 if not reply:
                     raise ValueError("Empty model response")
                 self.history.extend([("user", text), ("assistant", reply)])
@@ -89,15 +132,19 @@ class AgentSession:
             # Keep memory operations local. Never submit saved notes to cloud TTS.
             try:
                 audio = await self.speaker.synthesize(reply[:500], local=local)
+                if audio or performance:
+                    gesture = None if performance else reply_gesture(reply)
+                    if gesture:
+                        await self.emit("pet", state="speaking", action=gesture)
+                    else:
+                        await self.mood("speaking")
+                    if audio:
+                        await play_reply(audio, self.ws.send)
+                    else:
+                        await asyncio.sleep(2.2)
             except Exception:
                 await self.emit("transcript", role="system", text="暂时无法朗读，回复已显示。")
                 return
-            if audio:
-                await self.mood("speaking")
-                for pos in range(0, len(audio), 4800):
-                    chunk = audio[pos:pos + 4800]
-                    await self.ws.send(chunk)
-                    await asyncio.sleep(len(chunk) / 48000)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -129,10 +176,16 @@ class AgentSession:
                 kind = data.get("type")
                 if kind == "start" and not self.started:
                     self.started = True
-                    self.endpoint = Endpoint() if self.recognizer else None
+                    if self.recognizer:
+                        try:
+                            self.endpoint = Endpoint()
+                        except Exception as exc:
+                            print(f"VAD unavailable ({type(exc).__name__})", flush=True)
                     await self.emit("status", state="connected", detail="本地助手已连接", audio_input=bool(self.endpoint))
+                    if self.brain is None:
+                        await self.emit("transcript", role="system", text="当前仅支持本地指令。" + HELP)
                     if not self.endpoint:
-                        await self.emit("transcript", role="system", text="本地语音模型未安装，暂时请用文字。")
+                        await self.emit("transcript", role="system", text="语音识别不可用，暂时请用文字。")
                 elif kind == "stop":
                     break
                 elif kind == "mute":

@@ -19,10 +19,8 @@ from google.genai import types
 import websockets
 from websockets.asyncio.server import ServerConnection
 
-from agent import AgentSession
-from brain import Brain
-from memory import Memory
-from speech import MODELS, Recognizer, Speaker
+from runtime import AgentRuntime
+from speech import LivePcm
 from workspace_tools import execute_tool, tool_declarations
 from extensions import install_extensions
 
@@ -32,8 +30,9 @@ LIVE_MODEL = "gemini-4-live"
 LOG_FILE = BRIDGE_DIR / "bridge.log"
 
 SYSTEM_INSTRUCTION = """你叫奶蛙，是住在 PICO Space Pro 头显里的黄色小蛙，有奶白的圆肚皮和绿眼睛。
-默认用自然的普通话，声音轻软、稍高，语速稍慢，带一点憨憨的鼻音。句子短，尾音轻轻上扬。
-偶尔用“嗯呐”或“好呀”回应，不要每句都加口头禅或模仿蛙叫。用户打招呼时可以说“嗯？我在听呢。”
+说普通话，音色厚实圆润，带点鼻音和憨劲。短句，先愣半拍再兴奋地接话，尾音突然上挑。
+招牌口头禅是“嘎嘎滴辣虾！”。用户要听口头禅时直接说这句。被夸、庆祝时偶尔冒出这句，
+平时别反复说。打招呼可以说“嗯？叫我呀？”，认真汇报工作时不插科打诨。
 处理电脑任务时先讲结果，再讲必要细节。报错时清楚说出原因，准确念出数字和文件名。
 Respond concisely in the user's language (usually Chinese or English) because your replies are spoken aloud.
 You can control the user's Windows PC and workspace using your tools:
@@ -63,7 +62,7 @@ def build_live_config(thinking_level: str = "low") -> types.LiveConnectConfig:
             language_code="zh-CN",
             voice_config=types.VoiceConfig(
                 prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                    voice_name=os.getenv("NAIWA_VOICE", "").strip() or "Leda",
+                    voice_name=os.getenv("NAIWA_VOICE", "").strip() or "Puck",
                 ),
             ),
         ),
@@ -237,6 +236,7 @@ class BridgeSession:
             )
 
     async def _receive_loop(self, live: Any) -> None:
+        audio = LivePcm()
         while True:
             received = False
             async for msg in live.receive():
@@ -249,6 +249,7 @@ class BridgeSession:
                 sc = getattr(msg, "server_content", None)
                 if sc:
                     if getattr(sc, "interrupted", False) is True:
+                        audio = LivePcm()
                         await send_json(self.ws, {"type": "interrupt"})
                     if sc.input_transcription and sc.input_transcription.text:
                         log_event(f"USER: {sc.input_transcription.text}")
@@ -265,7 +266,13 @@ class BridgeSession:
                     if sc.model_turn and sc.model_turn.parts:
                         for part in sc.model_turn.parts:
                             if part.inline_data and part.inline_data.data:
-                                await self.ws.send(part.inline_data.data)
+                                raw = audio.feed(part.inline_data.data)
+                                if raw:
+                                    await self.ws.send(raw)
+                    if getattr(sc, "turn_complete", False) is True:
+                        tail = audio.finish()
+                        if tail:
+                            await self.ws.send(tail)
                     status_val = getattr(sc, "interaction_status", None)
                     if status_val:
                         normalized = str(status_val).split(".")[-1].lower()
@@ -321,19 +328,18 @@ class BridgeSession:
 async def serve(host: str, port: int, workspace: Path) -> None:
     load_dotenv(BRIDGE_DIR / ".env")
     mode = os.getenv("NAIWA_MODE", "agent").lower()
-    if mode not in ("agent", "live"):
-        raise SystemExit("NAIWA_MODE must be agent or live")
-    client = genai.Client(http_options={"api_version": "v1beta"}) if os.getenv("GEMINI_API_KEY") else None
-    if client is None and (mode == "live" or not os.getenv("NAIWA_LLM_URL")):
-        raise SystemExit("Configure GEMINI_API_KEY or an agent NAIWA_LLM_URL in bridge/.env")
+    if mode not in ("agent", "local", "live"):
+        raise SystemExit("NAIWA_MODE must be agent, local or live")
+    client = None
+    if mode != "local" and os.getenv("GEMINI_API_KEY", "").strip():
+        client = genai.Client(http_options={"api_version": "v1beta"})
+    if client is None and mode == "live":
+        raise SystemExit("Live mode requires GEMINI_API_KEY in bridge/.env")
     install_extensions()
-    if mode == "agent":
-        memory = Memory(BRIDGE_DIR / "data" / "naiwa.sqlite3", workspace)
-        brain = Brain(client, SYSTEM_INSTRUCTION, tool_declarations())
-        speaker = Speaker(client)
-        required = ("tokens.txt", "model.int8.onnx", "silero_vad.onnx")
-        recognizer = Recognizer() if all((MODELS / f).is_file() for f in required) else None
-        log_event(f"Naiwa agent: ASR={'SenseVoice' if recognizer else 'text only'}, LLM={brain.model}, TTS={speaker.provider}")
+    if mode != "live":
+        runtime = AgentRuntime(workspace, BRIDGE_DIR / "data" / "naiwa.sqlite3",
+                               client, SYSTEM_INSTRUCTION, local_only=mode == "local")
+        log_event(runtime.description())
 
     async def on_connect(ws: ServerConnection) -> None:
         remote = getattr(ws, "remote_address", None)
@@ -341,7 +347,7 @@ async def serve(host: str, port: int, workspace: Path) -> None:
         if mode == "live":
             bridge = BridgeSession(ws, client, workspace)
         else:
-            bridge = AgentSession(ws, workspace, brain, speaker, recognizer, memory, execute_tool)
+            bridge = runtime.session(ws)
         await send_json(ws, {"type": "status", "state": "ready", "detail": f"Connected to bridge ({workspace})"})
         try:
             await bridge.handle_client_messages()
