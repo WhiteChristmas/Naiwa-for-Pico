@@ -39,6 +39,12 @@ For coding tasks, install [Codex CLI](https://developers.openai.com/codex/nonint
 
 ## 奶蛙 (Naiwa)
 
+### V2.0 · Reactive behavior
+
+The headset reacts locally to short phrases such as “你真可爱”, “今天好累” and “我成功了”. Codex completion and failure events also affect the next reaction. The current feeling appears in the motion panel and clears after one minute, on disconnect or when history is cleared. No new profile data is stored.
+
+Listening, explicit gestures and speech take priority. While speaking, a single introductory gesture can run alongside audio-driven jaw movement. Quiet mode suppresses automatic emotional gestures. After two uninterrupted minutes of idling, the mascot starts looking around more quietly. After six minutes it occasionally dozes and stretches. These silent actions never start a model request.
+
 ### Animated model
 
 With `app/src/main/assets/naiwa-refined.glb` present, run `uv run --project bridge python tools/animate_naiwa.py` at the repository root before assembling the APK. This generates the local-only `naiwa-animated.glb` with 19 joints, 41 body animations and a separate jaw track. The generator replaces the fused arm and torso band with a continuous belly and independently moving upper arms, forearms and hands. The app prefers this file and falls back to the existing static assets if loading or playback fails. Keep the source model's usage terms when sharing any build.

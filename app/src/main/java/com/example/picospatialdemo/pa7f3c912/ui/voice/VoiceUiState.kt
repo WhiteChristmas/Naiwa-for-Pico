@@ -12,6 +12,8 @@ data class VoiceUiState(
     val localAgent: Boolean = false,
     val audioInput: Boolean = true,
     val mood: PetMood = PetMood.IDLE,
+    val feeling: Feeling = Feeling.CALM,
+    val reactionId: Long = 0,
     val idleStyle: IdleStyle = IdleStyle.NORMAL,
     val actionSerial: Long = 0,
     val preview: Preview? = null,

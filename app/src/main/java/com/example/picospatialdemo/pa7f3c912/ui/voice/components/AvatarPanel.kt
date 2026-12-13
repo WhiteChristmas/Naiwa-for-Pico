@@ -289,7 +289,8 @@ private fun MascotModelViewport(
                     Model(model = modelState.model)
                     if (avatar == RIG) {
                         PlayPet(modelState.model, act, state.preview?.move?.name ?: state.action,
-                            state.preview?.serial ?: state.actionSerial, state.idleStyle, speechLevel, onRigError)
+                            state.preview?.serial ?: state.actionSerial, state.idleStyle,
+                            state.feeling, state.reactionId, speechLevel, onRigError)
                     }
                 }
             }
@@ -418,5 +419,6 @@ private fun resolveMascotBadge(state: VoiceUiState, laughing: Boolean): String =
     state.mood == PetMood.LISTENING -> "奶蛙 · 聆听中"
     state.mood == PetMood.WORKING -> "奶蛙 · 电脑处理中"
     state.mood == PetMood.THINKING -> "奶蛙 · 思考中"
+    state.mood == PetMood.IDLE -> "奶蛙 · ${state.feeling.label}"
     else -> "奶蛙"
 }

@@ -43,6 +43,19 @@ class VoiceViewModel(
 
     fun speechLevel() = repository.speechLevel()
 
+    private var feelingExpiry: Job? = null
+
+    private fun feel(feeling: Feeling) {
+        feelingExpiry?.cancel()
+        _uiState.update { it.copy(feeling = feeling, reactionId = it.reactionId + 1) }
+        if (feeling != Feeling.CALM) {
+            feelingExpiry = viewModelScope.launch {
+                delay(60_000)
+                _uiState.update { it.copy(feeling = Feeling.CALM) }
+            }
+        }
+    }
+
     private var performance: Job? = null
     private var step = 0L
 
@@ -167,6 +180,7 @@ class VoiceViewModel(
             }
 
             Event.ClearFeedClicked -> {
+                feel(Feeling.CALM)
                 _uiState.update {
                     it.copy(transcripts = emptyList(), toolActivities = emptyList(), liveSubtitle = "")
                 }
@@ -195,6 +209,7 @@ class VoiceViewModel(
                 if (event.agentBusy) stopMoves()
                 val lost = event.phase == ConnectionPhase.DISCONNECTED || event.phase == ConnectionPhase.ERROR
                 val retry = lost && connectionRequested && attempts < 3
+                if (lost) feel(Feeling.CALM)
                 if (event.phase == ConnectionPhase.CONNECTED || event.phase == ConnectionPhase.VOICE_ERROR) {
                     attempts = 0
                     reconnect?.cancel()
@@ -261,9 +276,22 @@ class VoiceViewModel(
                     }
                     state.copy(transcripts = updated, liveSubtitle = nextSubtitle)
                 }
+                if (event.role == SpeakerRole.USER) {
+                    val line = _uiState.value.transcripts.last().text
+                    feel(Feeling.fromSpeech(line))
+                }
             }
 
             is VoiceBridgeEvent.ToolUpdate -> {
+                if (event.name == "run_codex_task") {
+                    val duplicate = event.callId.isNotBlank() && _uiState.value.toolActivities.any {
+                        it.callId == event.callId && it.status == event.status
+                    }
+                    if (!duplicate) when (event.status) {
+                        "done" -> feel(Feeling.RELIEVED)
+                        "error" -> feel(Feeling.PUZZLED)
+                    }
+                }
                 _uiState.update { state ->
                     val existingIndex = if (event.callId.isNotBlank()) {
                         state.toolActivities.indexOfLast { it.callId == event.callId }
@@ -306,6 +334,7 @@ class VoiceViewModel(
     private fun nextId(): Long = nextMessageId++
 
     override fun onCleared() {
+        feelingExpiry?.cancel()
         stopMoves()
         reconnect?.cancel()
         repository.release()

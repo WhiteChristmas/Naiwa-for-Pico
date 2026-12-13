@@ -3,6 +3,11 @@ package com.example.picospatialdemo.pa7f3c912.ui.voice.components
 import android.util.Log
 import com.example.picospatialdemo.pa7f3c912.ui.voice.PetMove
 import com.example.picospatialdemo.pa7f3c912.ui.voice.IdleStyle
+import com.example.picospatialdemo.pa7f3c912.ui.voice.Feeling
+import com.example.picospatialdemo.pa7f3c912.ui.voice.idleCycle
+import com.example.picospatialdemo.pa7f3c912.ui.voice.reaction
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.withFrameNanos
@@ -17,9 +22,12 @@ internal const val RIG = "naiwa-animated.glb"
 
 @Composable
 internal fun PlayPet(model: LoadedModel, act: Act, action: String?, step: Long, style: IdleStyle,
-                     speechLevel: () -> Float, fallback: () -> Unit) {
+                     feeling: Feeling, reactionId: Long, speechLevel: () -> Float, fallback: () -> Unit) {
     val idle = style.takeIf { act == Act.IDLE && action == null }
-    LaunchedEffect(model, act, action, step, idle) {
+    val currentFeeling = rememberUpdatedState(feeling)
+    val lastReaction = remember(model) { longArrayOf(-1L) }
+    val pending = reactionId.takeIf { idle != null }
+    LaunchedEffect(model, act, action, step, idle, pending) {
         try {
             val player = checkNotNull(model.animationPlayer)
             val clips = player.getAnimationResources().associateBy { it.getName() }
@@ -28,10 +36,16 @@ internal fun PlayPet(model: LoadedModel, act: Act, action: String?, step: Long, 
                 transitionDuration = if (act == Act.GAGA) .045f else .14f,
                 transitionMode = AnimationTransitionMode.CROSSFADE,
             )
-            val intro = PetMove.entries.find { it.name == action && it.name in clips }
-            if (act == Act.TALK && intro != null) {
+            val resting = idle != null
+            val automatic = if (lastReaction[0] == reactionId) Feeling.CALM else feeling
+            val intro = reaction(automatic, style, action, act == Act.TALK, resting)
+            if (resting && intro != null) delay(350) // let an incoming speech turn take priority
+            if (resting || act == Act.TALK) lastReaction[0] = reactionId
+            if ((resting || act == Act.TALK) && intro != null && intro.name in clips) {
                 val controller = checkNotNull(player.playAnimation(clips.getValue(intro.name), config))
                 try {
+                    check(controller.valid)
+                    Log.i("NaiwaRig", "Reaction ${intro.name}")
                     delay(intro.ms)
                 } finally {
                     controller.close()
@@ -44,8 +58,11 @@ internal fun PlayPet(model: LoadedModel, act: Act, action: String?, step: Long, 
                 act == Act.IDLE -> null
                 else -> listOf(act.name.lowercase() to 0L)
             }
+            val started = System.nanoTime()
             while (true) {
-                val cycle = sequence ?: style.cycle().filter { it.first in clips }
+                val elapsedMs = (System.nanoTime() - started) / 1_000_000L
+                val cycle = sequence ?: idleCycle(style, currentFeeling.value, elapsedMs)
+                    .filter { it.first in clips }
                 for ((name, duration) in cycle) {
                     val controller = checkNotNull(player.playAnimation(clips.getValue(name), config))
                     try {

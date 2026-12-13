@@ -7,6 +7,10 @@ import com.example.picospatialdemo.pa7f3c912.domain.model.SpeakerRole
 import com.example.picospatialdemo.pa7f3c912.domain.model.VoiceBridgeEvent
 import com.example.picospatialdemo.pa7f3c912.platform.VoiceAudioEngine
 import com.example.picospatialdemo.pa7f3c912.ui.voice.Event
+import com.example.picospatialdemo.pa7f3c912.ui.voice.Feeling
+import com.example.picospatialdemo.pa7f3c912.ui.voice.IdleStyle
+import com.example.picospatialdemo.pa7f3c912.ui.voice.idleCycle
+import com.example.picospatialdemo.pa7f3c912.ui.voice.reaction
 import com.example.picospatialdemo.pa7f3c912.ui.voice.VoiceViewModel
 import com.example.picospatialdemo.pa7f3c912.domain.model.PetMood
 import com.example.picospatialdemo.pa7f3c912.ui.voice.components.Act
@@ -225,6 +229,43 @@ class VoiceViewModelTest {
         assertTrue(viewModel.uiState.value.isPanelOpen)
         viewModel.onEvent(Event.PanelVisibilityChanged(false))
         assertFalse(viewModel.uiState.value.isPanelOpen)
+    }
+
+    @Test
+    fun shortReactionsRespectExplicitGesturesAndListening() {
+        assertEquals(Feeling.CALM, Feeling.fromSpeech("我没说你真棒"))
+        assertEquals(Feeling.CARING, Feeling.fromSpeech("奶蛙，今天好累！"))
+        assertEquals(PetMove.hug, reaction(Feeling.CARING, IdleStyle.NORMAL, null, true, false))
+        assertNull(reaction(Feeling.CARING, IdleStyle.QUIET, null, true, false))
+        assertNull(reaction(Feeling.DELIGHTED, IdleStyle.NORMAL, null, false, false))
+        assertEquals(PetMove.wave, reaction(Feeling.CARING, IdleStyle.NORMAL, "wave", true, false))
+        assertEquals(listOf("idle"), idleCycle(IdleStyle.QUIET, Feeling.DELIGHTED, 999999).map { it.first })
+        assertTrue(idleCycle(IdleStyle.PLAYFUL, Feeling.CALM, 120000).any { it.first == "wave" })
+        assertTrue(idleCycle(IdleStyle.NORMAL, Feeling.CALM, 360000).any { it.first == "sleep" })
+    }
+
+    @Test
+    fun newerReactionsReplaceOldTimersAndRepeatedTaskEventsAreIgnored() = runTest {
+        runCurrent()
+        fakeRepo.emit(VoiceBridgeEvent.Transcript(SpeakerRole.USER, "奶蛙，你真可爱！"))
+        runCurrent()
+        assertEquals(Feeling.BASHFUL, viewModel.uiState.value.feeling)
+        advanceTimeBy(30000)
+        val done = VoiceBridgeEvent.ToolUpdate("run_codex_task", "done", "ok", "a")
+        fakeRepo.emit(done)
+        runCurrent()
+        val id = viewModel.uiState.value.reactionId
+        fakeRepo.emit(done)
+        advanceTimeBy(31000)
+        assertEquals(id, viewModel.uiState.value.reactionId)
+        assertEquals(Feeling.RELIEVED, viewModel.uiState.value.feeling)
+        advanceUntilIdle()
+        assertEquals(Feeling.CALM, viewModel.uiState.value.feeling)
+        fakeRepo.emit(done.copy(status = "error", callId = "b"))
+        runCurrent()
+        assertEquals(Feeling.PUZZLED, viewModel.uiState.value.feeling)
+        viewModel.onEvent(Event.ClearFeedClicked)
+        assertEquals(Feeling.CALM, viewModel.uiState.value.feeling)
     }
 
     @Test

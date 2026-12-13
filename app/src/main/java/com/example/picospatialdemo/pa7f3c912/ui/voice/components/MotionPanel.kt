@@ -81,7 +81,7 @@ internal fun MotionPanel(state: VoiceUiState, send: (Event) -> Unit, modifier: M
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("待机风格", style = PicoTheme.typography.labelMedium,
+                    Text("待机 · ${state.feeling.label}", style = PicoTheme.typography.labelMedium,
                         color = colors.labelSecondary, modifier = Modifier.weight(1f))
                     val size = SegmentControlDefaults.Regular
                     SegmentControl(modifier = Modifier.width(340.dp).height(size.height),
