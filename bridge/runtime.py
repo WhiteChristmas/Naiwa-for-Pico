@@ -2,6 +2,7 @@
 import os
 
 from agent import AgentSession
+from jobs import CodexJobs
 from brain import Brain
 from memory import Memory
 from setup_models import FILES, ROOT, valid
@@ -23,6 +24,7 @@ def load_recognizer():
 class AgentRuntime:
     def __init__(self, workspace, db, client, system, *, local_only=False):
         self.workspace = workspace
+        self.jobs = CodexJobs()
         self.memory = Memory(db, workspace)
         self.brain = None
         if not local_only and (client or os.getenv("NAIWA_LLM_URL", "").strip()):
@@ -37,4 +39,4 @@ class AgentRuntime:
 
     def session(self, ws):
         return AgentSession(ws, self.workspace, self.brain, self.speaker,
-                            self.recognizer, self.memory, execute_tool)
+                            self.recognizer, self.memory, execute_tool, self.jobs)

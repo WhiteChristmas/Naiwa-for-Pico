@@ -2,6 +2,7 @@ package com.example.picospatialdemo.pa7f3c912
 
 import com.example.picospatialdemo.pa7f3c912.data.repository.BridgeVoiceRepository
 import com.example.picospatialdemo.pa7f3c912.data.repository.VoiceAgentRepository
+import com.example.picospatialdemo.pa7f3c912.data.repository.TaskRecovery
 import com.example.picospatialdemo.pa7f3c912.domain.model.ConnectionPhase
 import com.example.picospatialdemo.pa7f3c912.domain.model.SpeakerRole
 import com.example.picospatialdemo.pa7f3c912.domain.model.VoiceBridgeEvent
@@ -229,6 +230,26 @@ class VoiceViewModelTest {
         assertTrue(viewModel.uiState.value.isPanelOpen)
         viewModel.onEvent(Event.PanelVisibilityChanged(false))
         assertFalse(viewModel.uiState.value.isPanelOpen)
+    }
+
+    @Test
+    fun onlyPendingCodexIdsFollowTheSameComputer() {
+        val tasks = TaskRecovery()
+        val id = "a".repeat(32)
+        tasks.select("ws://first")
+        tasks.observe("run_codex_task", id, "running")
+        tasks.observe("run_codex_task", id, "running")
+        tasks.observe("run_dev_command", "b".repeat(32), "running")
+        tasks.select("ws://first")
+        assertEquals(listOf(id), tasks.snapshot())
+        tasks.observe("run_codex_task", id, "done")
+        assertTrue(tasks.snapshot().isEmpty())
+        tasks.observe("run_codex_task", id, "running")
+        tasks.select("ws://second")
+        assertTrue(tasks.snapshot().isEmpty())
+        tasks.observe("run_codex_task", id, "running")
+        tasks.select(null)
+        assertTrue(tasks.snapshot().isEmpty())
     }
 
     @Test

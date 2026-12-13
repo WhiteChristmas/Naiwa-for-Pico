@@ -10,12 +10,13 @@ from collections import deque
 from commands import (
     GESTURES, HELP, PERFORMANCES, gesture_sequence, local_reply, normalize_cue, pet_reply, reply_gesture,
 )
+from jobs import CodexJobs
 from speech import Endpoint, play_reply
 from voice_turns import WakeGate, synthesize_ahead
 
 
 class AgentSession:
-    def __init__(self, ws, workspace, brain, speaker, recognizer, memory, execute):
+    def __init__(self, ws, workspace, brain, speaker, recognizer, memory, execute, jobs=None):
         self.ws = ws
         self.workspace = workspace
         self.brain = brain
@@ -24,6 +25,7 @@ class AgentSession:
         self.memory = memory
         self.execute = execute
         self.history = deque(maxlen=12)
+        self.jobs = jobs or CodexJobs()
         self.tasks = set()
         self.last_task = None
         self.turn = None
@@ -90,10 +92,13 @@ class AgentSession:
         return await asyncio.shield(task)
 
     async def _tool(self, name, args):
-        key = uuid.uuid4().hex
+        job = self.jobs.register(self) if name == 'run_codex_task' else None
+        key = job.key if job else uuid.uuid4().hex
         start = time.monotonic()
 
         async def update(summary, status="running"):
+            if job:
+                return await self.jobs.publish(job, summary, status)
             await self.emit("tool", id=key, name=name, status=status, summary=summary[:600])
 
         await update("正在执行…")
@@ -110,7 +115,7 @@ class AgentSession:
         if not output:
             output = json.dumps(result, ensure_ascii=False)
         await update(f"[{time.monotonic() - start:.1f}s] {output}", "error" if error else "done")
-        if not self.listening and (not self.turn or self.turn.done()):
+        if not job and not self.listening and (not self.turn or self.turn.done()):
             await self.mood("working" if len(self.tasks) > 1 else "idle")
         return result
 
@@ -201,6 +206,7 @@ class AgentSession:
                 await self.mood("working" if self.tasks else "idle")
 
     async def handle_client_messages(self):
+        stopped = False
         try:
             async for message in self.ws:
                 if isinstance(message, bytes):
@@ -232,6 +238,7 @@ class AgentSession:
                         except Exception as exc:
                             print(f"VAD unavailable ({type(exc).__name__})", flush=True)
                     await self.emit("status", state="connected", detail="本地助手已连接", audio_input=bool(self.endpoint))
+                    await self.jobs.resume(self, data.get("resume_tasks", []))
                     if self.endpoint and self.wake.phrase:
                         await self.emit("transcript", role="system",
                                         text=f"本地唤醒已开启。请说「{self.wake.phrase}」再说指令。")
@@ -240,6 +247,7 @@ class AgentSession:
                     if not self.endpoint:
                         await self.emit("transcript", role="system", text="语音识别不可用，暂时请用文字。")
                 elif kind == "stop":
+                    stopped = True
                     break
                 elif kind == "mute":
                     self.listening = False
@@ -260,6 +268,8 @@ class AgentSession:
                         self.turn = asyncio.create_task(self.respond(text=text))
         finally:
             self.started = False
+            if not stopped:
+                self.jobs.detach(self)
             pending = list(self.tasks)
             if self.wake_worker:
                 pending.append(self.wake_worker)

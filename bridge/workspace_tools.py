@@ -96,7 +96,7 @@ def _format_codex_event(raw_line: str, state: dict[str, str]) -> str | None:
         return None
     kind = event.get("type")
     if kind == "turn.started":
-        return "Codex started"
+        return "Codex 已开始分析"
     if kind == "turn.failed":
         state["error"] = (event.get("error") or {}).get("message") or "Codex task failed"
         return state["error"]
@@ -108,11 +108,13 @@ def _format_codex_event(raw_line: str, state: dict[str, str]) -> str | None:
     item_type = item.get("type")
     if item_type == "agent_message" and kind == "item.completed":
         state["response"] = (item.get("text") or "").strip()
-        return "reply: " + state["response"].replace("\n", " ")
+        return "整理答复 · " + state["response"].replace("\n", " ")
     if item_type == "command_execution":
-        return f"{item.get('status', kind)}: {item.get('command', '')}"
+        status = item.get("status")
+        label = "执行中" if kind == "item.started" else "命令失败" if status == "failed" else "命令结束"
+        return f"{label} · {item.get('command', '')}"
     if item_type == "file_change":
-        return "Files: " + ", ".join(change["path"] for change in item.get("changes", []))
+        return ("正在修改 · " if kind == "item.started" else "已修改 · ") + ", ".join(change["path"] for change in item.get("changes", []))
     return None
 
 

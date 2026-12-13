@@ -39,6 +39,10 @@ For coding tasks, install [Codex CLI](https://developers.openai.com/codex/nonint
 
 ## 奶蛙 (Naiwa)
 
+### V2.2 · Codex task recovery
+
+During a temporary transport loss, an already running Codex job continues on the same bridge process within its original 180-second timeout. On reconnect the app asks for updates by task ID. It never resends the instruction. The task panel displays actual command, file-change and reply events. The bridge keeps up to 30 final summaries in memory for ten minutes. Restarting the bridge loses those summaries. Task IDs stay in the running app and are cleared on explicit disconnect or a change of computer. A deliberate stop cancels still-attached work. Other tools are not resumed.
+
 ### V2.1 · Voice turns
 
 For agent and local modes, optionally set `NAIWA_WAKE_WORD=奶蛙奶蛙` in `bridge/.env` and restart the bridge. Say “奶蛙奶蛙，挥手” or say the wake phrase alone, then finish one command within ten seconds. Muting cancels the waiting window. Text input bypasses the gate. Leave it blank for immediate voice interruption.
@@ -88,7 +92,7 @@ For a separate audio check, start `uv run --project bridge python tools/motion_f
 | `local` | Ignores cloud credentials and model URLs. Local commands only, with Windows speech or `NAIWA_TTS=off`. |
 | `live` | Optional Gemini Live session. Requires a Gemini key and bypasses the local command and memory pipeline. |
 
-Try “现在几点了”, “任务进度”, “记住我喜欢简短回答”, “查看记忆”, “忘掉我喜欢简短回答” or “清空记忆”. Local commands use Windows speech when enabled. Task status is scoped to the current connection. Interrupting a response leaves running tasks active while connected.
+Try “现在几点了”, “任务进度”, “记住我喜欢简短回答”, “查看记忆”, “忘掉我喜欢简短回答” or “清空记忆”. Local commands use Windows speech when enabled. Only tracked Codex jobs can resume across connections. Interrupting a response leaves running tasks active while connected.
 
 Explicit notes persist in `bridge/data/naiwa.sqlite3` (20 per workspace). Ordinary model requests include these notes and recent conversation, so the configured model provider receives them. Memory commands themselves stay local. General replies default to Puck. Windows fallback speech uses Praat for pitch and formant shaping. Set `NAIWA_VOICE` or `NAIWA_TTS` in `bridge/.env`, restart and reconnect.
 
@@ -100,4 +104,4 @@ The bundled `naiwa.glb` is a procedural fallback based on the supplied reference
 ## Connecting on Windows
 After configuring `bridge/.env`, double-click `start-naiwa.cmd` on a trusted private network and keep the window open. Check that the address in the headset settings matches the address printed in the console. Close the window to stop the bridge. The bridge exposes PC tools to clients that can reach its port. Do not expose it on public networks.
 
-The headset retries lost PC connections after 1, 3 and 6 seconds. The bridge separately retries voice sessions, using a Gemini checkpoint when available. A voice outage leaves PC task updates active. A lost PC connection marks unfinished results as unknown. Requests are never automatically replayed.
+The headset retries lost PC connections after 1, 3 and 6 seconds. The bridge separately retries voice sessions, using a Gemini checkpoint when available. A voice outage leaves PC task updates active. A lost PC connection marks unfinished results as unknown until a recovery update arrives. Requests are never automatically replayed.

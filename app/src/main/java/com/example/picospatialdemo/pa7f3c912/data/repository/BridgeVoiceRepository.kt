@@ -17,6 +17,7 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
+import org.json.JSONArray
 import java.util.concurrent.TimeUnit
 
 /**
@@ -27,6 +28,7 @@ class BridgeVoiceRepository(
     private val audioEngine: VoiceAudioEngine = VoiceAudioEngine(),
 ) : VoiceAgentRepository {
 
+    private val recovery = TaskRecovery()
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -50,6 +52,7 @@ class BridgeVoiceRepository(
         }
 
         disconnectInternal(emitDisconnected = false)
+        recovery.select(url)
         _events.tryEmit(VoiceBridgeEvent.Status(ConnectionPhase.CONNECTING, "正在连接电脑…"))
 
         val request = Request.Builder().url(url).build()
@@ -103,7 +106,10 @@ class BridgeVoiceRepository(
     }
 
     override fun retryVoice() {
-        webSocket?.send(JSONObject().put("type", "start").put("thinking_level", "low").toString())
+        val start = JSONObject().put("type", "start").put("thinking_level", "low")
+        val pending = recovery.snapshot()
+        if (pending.isNotEmpty()) start.put("resume_tasks", JSONArray(pending))
+        webSocket?.send(start.toString())
     }
 
     private fun startAudio(socket: WebSocket, audioInput: Boolean) {
@@ -124,6 +130,7 @@ class BridgeVoiceRepository(
     private fun disconnectInternal(emitDisconnected: Boolean) {
         val ws = webSocket
         webSocket = null
+        if (emitDisconnected) recovery.select(null)
         if (ws != null) {
             runCatching { ws.send(JSONObject().put("type", "stop").toString()) }
             runCatching { ws.close(1000, "User disconnected") }
@@ -192,6 +199,7 @@ class BridgeVoiceRepository(
             }
 
             "tool" -> {
+                recovery.observe(json.optString("name"), json.optString("id"), json.optString("status"))
                 _events.tryEmit(
                     VoiceBridgeEvent.ToolUpdate(
                         name = json.optString("name"),
