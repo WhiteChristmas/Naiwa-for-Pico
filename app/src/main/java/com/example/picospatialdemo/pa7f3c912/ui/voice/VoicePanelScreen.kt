@@ -87,6 +87,9 @@ fun VoicePanelScreen(
     }
 
     val dispatch: (Event) -> Unit = { event ->
+        if (event is Event.BreakReminders) {
+            preferences.edit().putBoolean("breakReminders", event.enabled).apply()
+        }
         if (event is Event.ChangeIdleStyle) {
             preferences.edit().putString("idleStyle", event.style.name).apply()
         }

@@ -43,6 +43,14 @@ For coding tasks, install [Codex CLI](https://developers.openai.com/codex/nonint
 
 ## Default character · 奶蛙 (Naiwa)
 
+### V2.4 · Memory controls and optional reminders
+
+In local or agent mode, “暂停记忆” stops adding stored facts to subsequent model requests for this workspace. “查看记忆” still shows local notes. “恢复记忆” enables sharing again and “记忆状态” reports the setting. This cannot retract previous model requests. Clearing memory also clears the pending reminder, preserving your sharing preference.
+
+“下次提醒我继续修改动作” stores a single project reminder locally, replacing any previous reminder. The next connection to that project consumes it as a system message. Use “查看下次提醒” or “取消下次提醒” to manage it. Reminders are never treated as executable instructions.
+
+The motion tab offers an optional silent stretch reminder after every 25 minutes of uninterrupted foreground use. It skips busy periods. Disabling it immediately stops an active reminder.
+
 ### V2.3 · Spatial interaction
 
 The mascot stage turns to the front, right, back or left using the PICO volume viewpoint. This uses no biometric eye tracking. Drag within the volume to reposition the character and double-tap to center it. Long-press for a hug. On devices providing pointer hover events, hovering for 2.2 seconds triggers a wink once. Quiet mode disables the spontaneous wink. Voice and active performances take priority.

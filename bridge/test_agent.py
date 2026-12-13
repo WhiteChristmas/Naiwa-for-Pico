@@ -158,6 +158,35 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.memory.facts())
         self.assertFalse(self.agent.history)
 
+    async def test_memory_sharing_can_be_paused_without_deleting_facts(self):
+        self.memory.command("记住喜欢蓝色")
+        await self.agent.respond("暂停记忆")
+        self.brain.answer.assert_not_awaited()
+        self.brain.answer.return_value = "好呀"
+        await self.agent.respond("你好")
+        self.assertEqual([], self.brain.answer.await_args.args[2])
+        reopened = Memory(self.db, self.root)
+        self.assertEqual(["喜欢蓝色"], reopened.facts())
+        self.assertEqual([], reopened.model_facts())
+        await self.agent.respond("恢复记忆")
+        self.assertEqual(reopened.facts(), reopened.model_facts())
+
+    def test_reminder_is_local_scoped_replaceable_and_one_shot(self):
+        self.memory.command("暂停记忆")
+        self.memory.command("下次提醒我检查构建")
+        self.memory.command("下次提醒我继续改动作")
+        self.assertEqual([], self.memory.model_facts())
+        self.assertIsNone(Memory(self.db, self.root / "other").take_reminder())
+        self.assertEqual("继续改动作", Memory(self.db, self.root).take_reminder())
+        self.assertIsNone(self.memory.take_reminder())
+        self.memory.command("下次提醒我休息")
+        self.memory.command("取消下次提醒")
+        self.assertIsNone(self.memory.take_reminder())
+        self.memory.command("下次提醒我休息")
+        self.memory.command("清空记忆")
+        self.assertIsNone(self.memory.take_reminder())
+        self.assertIn("暂停", self.memory.command("记忆状态"))
+
     def test_memory_limit_and_clear(self):
         for n in range(22):
             self.memory.command(f"记住偏好{n}")

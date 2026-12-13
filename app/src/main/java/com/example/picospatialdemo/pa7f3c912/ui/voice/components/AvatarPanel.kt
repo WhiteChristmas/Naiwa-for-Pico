@@ -409,6 +409,7 @@ private fun MascotFootDock(
 }
 
 private fun resolveMascotSubtitle(state: VoiceUiState, laughing: Boolean): String = when {
+    state.preview?.isBreak == true -> "一起伸个懒腰，休息一下吧。"
     state.preview != null -> "${state.preview.move.label}  ·  ${state.preview.number} / ${state.preview.total}"
     laughing -> "哈哈哈哈~"
     state.liveSubtitle.isNotBlank() -> state.liveSubtitle

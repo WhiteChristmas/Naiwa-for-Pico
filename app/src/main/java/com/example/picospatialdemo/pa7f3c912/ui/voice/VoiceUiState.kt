@@ -15,6 +15,7 @@ data class VoiceUiState(
     val mood: PetMood = PetMood.IDLE,
     val feeling: Feeling = Feeling.CALM,
     val reactionId: Long = 0,
+    val breakReminders: Boolean = false,
     val idleStyle: IdleStyle = IdleStyle.NORMAL,
     val actionSerial: Long = 0,
     val preview: Preview? = null,
@@ -60,6 +61,8 @@ sealed interface Event {
     data class DraftTextChanged(val value: String) : Event
 
     data object SendTextClicked : Event
+    data class BreakReminders(val enabled: Boolean) : Event
+    data object BreakDue : Event
     data class ChangeIdleStyle(val style: IdleStyle) : Event
     data class PlayMoves(val moves: List<PetMove>, val loop: Boolean = false) : Event
     data object StopMoves : Event

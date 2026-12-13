@@ -234,6 +234,28 @@ class VoiceViewModelTest {
     }
 
     @Test
+    fun remindersAreOptInAndNeverInterrupt() = runTest {
+        runCurrent()
+        viewModel.onEvent(Event.BreakDue)
+        runCurrent()
+        assertNull(viewModel.uiState.value.preview)
+        viewModel.onEvent(Event.BreakReminders(true))
+        fakeRepo.emit(VoiceBridgeEvent.Pet(PetMood.SPEAKING))
+        runCurrent()
+        viewModel.onEvent(Event.BreakDue)
+        runCurrent()
+        assertNull(viewModel.uiState.value.preview)
+        fakeRepo.emit(VoiceBridgeEvent.Pet(PetMood.IDLE))
+        runCurrent()
+        viewModel.onEvent(Event.BreakDue)
+        runCurrent()
+        assertTrue(viewModel.uiState.value.preview?.isBreak == true)
+        viewModel.onEvent(Event.BreakReminders(false))
+        assertNull(viewModel.uiState.value.preview)
+        assertTrue(viewModel.uiState.value.transcripts.isEmpty())
+    }
+
+    @Test
     fun stageDragIsBoundedAndInvalidSamplesAreIgnored() {
         val origin = StageOffset()
         val moved = origin.move(200f, -200f, 100f, 420f, 380f)

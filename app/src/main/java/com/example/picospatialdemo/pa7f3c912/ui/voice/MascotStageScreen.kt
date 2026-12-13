@@ -1,6 +1,8 @@
 package com.example.picospatialdemo.pa7f3c912.ui.voice
 
 import android.Manifest
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -47,12 +49,22 @@ fun MascotStageScreen(
     }
 
     LaunchedEffect(Unit) {
+        viewModel.onEvent(Event.BreakReminders(preferences.getBoolean("breakReminders", false)))
         val savedStyle = preferences.getString("idleStyle", null)
         IdleStyle.entries.find { it.name == savedStyle }?.let { viewModel.onEvent(Event.ChangeIdleStyle(it)) }
         preferences.getString("address", null)?.let { viewModel.onEvent(Event.ServerAddressChanged(it)) }
         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         viewModel.onEvent(Event.MicPermissionUpdated(granted))
+    }
+
+    LaunchedEffect(lifecycleOwner, state.breakReminders) {
+        if (state.breakReminders) lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                delay(25 * 60_000L)
+                viewModel.onEvent(Event.BreakDue)
+            }
+        }
     }
 
     DisposableEffect(lifecycleOwner) {

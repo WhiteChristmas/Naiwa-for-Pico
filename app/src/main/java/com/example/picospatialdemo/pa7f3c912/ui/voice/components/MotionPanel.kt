@@ -96,8 +96,12 @@ internal fun MotionPanel(state: VoiceUiState, send: (Event) -> Unit, modifier: M
                 }
             }
             item {
-                Text("拖动调整位置 · 双击回中 · 长按抱抱", style = PicoTheme.typography.bodySmall,
-                    color = colors.labelSecondary)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("拖动调整位置 · 双击回中 · 长按抱抱", style = PicoTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f), color = colors.labelSecondary)
+                    ToggleButton(checked = state.breakReminders, size = ToggleButtonDefaults.Small,
+                        onCheckedChange = { send(Event.BreakReminders(it)) }) { Text("25 分钟休息提醒") }
+                }
             }
             groups.forEachIndexed { group, moves ->
                 item {

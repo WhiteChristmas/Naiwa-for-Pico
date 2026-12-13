@@ -65,7 +65,7 @@ class VoiceViewModel(
         _uiState.update { it.copy(preview = null) }
     }
 
-    private fun playMoves(event: Event.PlayMoves) {
+    private fun playMoves(event: Event.PlayMoves, isBreak: Boolean = false) {
         if (!_uiState.value.canPreview || event.moves.isEmpty()) return
         val moves = event.moves.take(PetMove.LIMIT)
         stopMoves()
@@ -73,7 +73,7 @@ class VoiceViewModel(
             var deadline = nowMs()
             do {
                 moves.forEachIndexed { index, move ->
-                    val preview = Preview(move, index + 1, moves.size, ++step)
+                    val preview = Preview(move, index + 1, moves.size, ++step, isBreak)
                     _uiState.update { it.copy(preview = preview) }
                     // Compensate small scheduler delays. After suspension, resume
                     // at normal speed instead of racing through missed gestures.
@@ -89,6 +89,17 @@ class VoiceViewModel(
         if (event == Event.StartListeningClicked || event == Event.DisconnectClicked ||
             event == Event.SendTextClicked || event == Event.PlaySignature) stopMoves()
         when (event) {
+            is Event.BreakReminders -> {
+                if (!event.enabled && _uiState.value.preview?.isBreak == true) stopMoves()
+                _uiState.update { it.copy(breakReminders = event.enabled) }
+            }
+            Event.BreakDue -> {
+                val state = _uiState.value
+                if (state.breakReminders && state.canPreview && state.preview == null &&
+                    state.toolActivities.none { it.status == "running" }) {
+                    playMoves(Event.PlayMoves(listOf(PetMove.stretch, PetMove.wave)), isBreak = true)
+                }
+            }
             is Event.ChangeIdleStyle -> _uiState.update { it.copy(idleStyle = event.style) }
             is Event.PlayMoves -> playMoves(event)
             Event.StopMoves -> stopMoves()

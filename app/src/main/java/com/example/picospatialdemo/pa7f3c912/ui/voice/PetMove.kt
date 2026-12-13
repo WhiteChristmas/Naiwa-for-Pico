@@ -41,4 +41,4 @@ enum class IdleStyle(val label: String) {
     }
 }
 
-data class Preview(val move: PetMove, val number: Int, val total: Int, val serial: Long)
+data class Preview(val move: PetMove, val number: Int, val total: Int, val serial: Long, val isBreak: Boolean = false)
