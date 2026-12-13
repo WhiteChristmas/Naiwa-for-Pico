@@ -1,6 +1,8 @@
 """One local orchestration session per headset, independent of Live sessions."""
 import asyncio
 import json
+import os
+from contextlib import aclosing
 import time
 import uuid
 from collections import deque
@@ -9,6 +11,7 @@ from commands import (
     GESTURES, HELP, PERFORMANCES, gesture_sequence, local_reply, normalize_cue, pet_reply, reply_gesture,
 )
 from speech import Endpoint, play_reply
+from voice_turns import WakeGate, synthesize_ahead
 
 
 class AgentSession:
@@ -28,6 +31,44 @@ class AgentSession:
         self.endpoint = None
         self.muted = False
         self.started = False
+        self.wake = WakeGate(os.getenv("NAIWA_WAKE_WORD", ""))
+        self.wake_queue = asyncio.Queue(maxsize=2)
+        self.wake_worker = None
+
+    async def reset_wake(self):
+        self.wake.reset()
+        if self.wake_worker:
+            self.wake_worker.cancel()
+            await asyncio.gather(self.wake_worker, return_exceptions=True)
+            self.wake_worker = None
+        while not self.wake_queue.empty():
+            self.wake_queue.get_nowait()
+
+    async def recognize_wake(self):
+        while True:
+            samples = await self.wake_queue.get()
+            try:
+                text = await asyncio.to_thread(self.recognizer.recognize, samples)
+            except Exception:
+                self.wake.reset()
+                continue
+            request = self.wake.accept(text)
+            if request is None:
+                continue
+            await self.interrupt()
+            if request:
+                self.turn = asyncio.create_task(self.respond(text=request))
+            else:
+                self.turn = asyncio.create_task(self.await_command())
+
+    async def await_command(self):
+        try:
+            await self.mood("listening")
+            await asyncio.sleep(10)
+            self.wake.reset()
+        finally:
+            if self.started:
+                await self.mood("working" if self.tasks else "idle")
 
     async def emit(self, kind, **fields):
         await self.ws.send(json.dumps({"type": kind, **fields}, ensure_ascii=False))
@@ -131,17 +172,20 @@ class AgentSession:
             await self.mood("happy")
             # Keep memory operations local. Never submit saved notes to cloud TTS.
             try:
-                audio = await self.speaker.synthesize(reply[:500], local=local)
-                if audio or performance:
-                    gesture = None if performance else reply_gesture(reply)
-                    if gesture:
-                        await self.emit("pet", state="speaking", action=gesture)
-                    else:
-                        await self.mood("speaking")
-                    if audio:
+                speaking = False
+                async with aclosing(synthesize_ahead(self.speaker, reply, local)) as stream:
+                    async for audio in stream:
+                        if not speaking:
+                            gesture = None if performance else reply_gesture(reply)
+                            if gesture:
+                                await self.emit("pet", state="speaking", action=gesture)
+                            else:
+                                await self.mood("speaking")
+                            speaking = True
                         await play_reply(audio, self.ws.send)
-                    else:
-                        await asyncio.sleep(2.2)
+                if performance and not speaking:
+                    await self.mood("speaking")
+                    await asyncio.sleep(2.2)
             except Exception:
                 await self.emit("transcript", role="system", text="暂时无法朗读，回复已显示。")
                 return
@@ -163,6 +207,12 @@ class AgentSession:
                     if not self.started or self.muted or not self.endpoint:
                         continue
                     started, segments = self.endpoint.accept(message)
+                    if self.wake.phrase:
+                        for samples in segments:
+                            if self.wake_worker is None or self.wake_worker.done():
+                                self.wake_worker = asyncio.create_task(self.recognize_wake())
+                            await self.wake_queue.put(samples)
+                        continue
                     if started:
                         self.listening = True
                         await self.interrupt()
@@ -182,6 +232,9 @@ class AgentSession:
                         except Exception as exc:
                             print(f"VAD unavailable ({type(exc).__name__})", flush=True)
                     await self.emit("status", state="connected", detail="本地助手已连接", audio_input=bool(self.endpoint))
+                    if self.endpoint and self.wake.phrase:
+                        await self.emit("transcript", role="system",
+                                        text=f"本地唤醒已开启。请说「{self.wake.phrase}」再说指令。")
                     if self.brain is None:
                         await self.emit("transcript", role="system", text="当前仅支持本地指令。" + HELP)
                     if not self.endpoint:
@@ -191,6 +244,10 @@ class AgentSession:
                 elif kind == "mute":
                     self.listening = False
                     self.muted = bool(data.get("muted"))
+                    waiting = self.wake.deadline > 0
+                    await self.reset_wake()
+                    if waiting:
+                        await self.interrupt()
                     if self.endpoint:
                         self.endpoint.vad.reset()
                     if self.muted and (not self.turn or self.turn.done()):
@@ -198,11 +255,14 @@ class AgentSession:
                 elif kind == "text" and self.started:
                     text = str(data.get("text") or "").strip()
                     if text:
+                        await self.reset_wake()
                         await self.interrupt()
                         self.turn = asyncio.create_task(self.respond(text=text))
         finally:
             self.started = False
             pending = list(self.tasks)
+            if self.wake_worker:
+                pending.append(self.wake_worker)
             if self.turn:
                 pending.append(self.turn)
             for task in pending:

@@ -77,7 +77,7 @@ async def windows_speech(text: str) -> bytes:
 _voice_lock = Lock()
 
 
-def local_character(samples):
+def local_character(samples, tone):
     # Shorten SAPI's long punctuation gaps without cutting syllables.
     active = np.flatnonzero(np.abs(samples.astype(np.int32)) > 180)
     if not active.size:
@@ -102,8 +102,8 @@ def local_character(samples):
             return call(sound, "Change gender", 85., 480., .84, median, 1.15, .98).values[0]
 
         try:
-            bright = layer(286.)
-            body = layer(153.)
+            bright = layer(286. * tone)
+            body = layer(153. * tone)
             mixed = np.tanh((bright + .36 * body) * 1.85)
             if np.isfinite(mixed).all() and np.max(np.abs(mixed)) > .01:
                 return mixed * .82
@@ -112,14 +112,22 @@ def local_character(samples):
     return trimmed
 
 
-def character_voice(pcm: bytes, *, windows=False, emphatic=False) -> bytes:
+def voice_tone(text):
+    if text.startswith(("别担心", "抱抱", "辛苦", "没关系", "晚安", "别难过")):
+        return .93
+    if text.startswith(("太棒", "恭喜", "好耶", "哈哈", "嘿嘿")):
+        return 1.07
+    return 1.
+
+
+def character_voice(pcm: bytes, *, windows=False, emphatic=False, tone=1.) -> bytes:
     """Shape the character's timbre, then add a subtle rhythmic accent."""
     samples = np.frombuffer(pcm, dtype="<i2")
     if samples.size < 240:
         return pcm
     if windows:
-        samples = local_character(samples) * 32767
-    speed = 1.0 if windows else 1.10
+        samples = local_character(samples, tone) * 32767
+    speed = (1. + (tone - 1.) * .4) if windows else 1.10 * tone
     t = np.arange(0, samples.size, speed)
     # Smooth time warp. Return to the original timing at every phrase boundary.
     beats = 5 if emphatic else max(1, round(samples.size / 11000))
@@ -151,11 +159,16 @@ class Speaker:
                 return prepare_pcm_for_playback(prefix) + phrase
         emphatic = SIGNATURE in text
         spoken = text
+        tone = voice_tone(text)
         direction = (
             "用圆润厚实、带点鼻音的卡通小胖蛙男声说普通话。憨憨的，像一本正经地逗人笑。"
             "开头两个字弹得短促，重音稍夸张，尾音突然往上挑。正经报任务结果时放稳语速。"
             "只念下面的台词，不念说明，不加音乐。"
         )
+        if tone < 1:
+            direction += "安慰对方时轻声、稍慢，尾音放柔。"
+        elif tone > 1:
+            direction += "像刚收到好消息一样，轻快、雀跃。"
         if emphatic:
             direction += "前两个嘎短促有弹性，滴字挑高，辣字重读，最后的虾拖长一点，像在得意地喊口号。"
         if not local and self.provider == "gemini" and self.client:
@@ -174,11 +187,11 @@ class Speaker:
                                  if p.inline_data and p.inline_data.data)
                 audio = strip_wav_header(audio)
                 if audio:
-                    return character_voice(audio, emphatic=emphatic)
+                    return character_voice(audio, emphatic=emphatic, tone=tone)
             except Exception as exc:
                 print(f"TTS fallback to Windows ({type(exc).__name__}, {getattr(exc, 'code', '-')})", flush=True)
         pcm = await windows_speech(spoken)
-        return await asyncio.to_thread(character_voice, pcm, windows=True, emphatic=emphatic)
+        return await asyncio.to_thread(character_voice, pcm, windows=True, emphatic=emphatic, tone=tone)
 
 
 def strip_wav_header(pcm: bytes) -> bytes:

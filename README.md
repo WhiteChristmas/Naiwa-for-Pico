@@ -39,6 +39,14 @@ For coding tasks, install [Codex CLI](https://developers.openai.com/codex/nonint
 
 ## 奶蛙 (Naiwa)
 
+### V2.1 · Voice turns
+
+For agent and local modes, optionally set `NAIWA_WAKE_WORD=奶蛙奶蛙` in `bridge/.env` and restart the bridge. Say “奶蛙奶蛙，挥手” or say the wake phrase alone, then finish one command within ten seconds. Muting cancels the waiting window. Text input bypasses the gate. Leave it blank for immediate voice interruption.
+
+While listening, audio still travels to the PC for local speech recognition. With the gate enabled, unaddressed speech is discarded before transcripts, model calls and tools. Interruption waits for recognition. The wake phrase does not authenticate the speaker.
+
+Long responses are split at sentence boundaries after the language model finishes. During playback the next segment is synthesized in advance. This can make up to four TTS requests for a long reply. Local replies stay local. Comforting and celebratory lines use different pitch and pacing.
+
 ### V2.0 · Reactive behavior
 
 The headset reacts locally to short phrases such as “你真可爱”, “今天好累” and “我成功了”. Codex completion and failure events also affect the next reaction. The current feeling appears in the motion panel and clears after one minute, on disconnect or when history is cleared. No new profile data is stored.

@@ -79,6 +79,28 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
         self.speaker.synthesize.assert_awaited_with(SIGNATURE, local=True)
         self.brain.answer.assert_not_awaited()
 
+    async def test_background_speech_does_not_interrupt_or_reach_agent(self):
+        from voice_turns import WakeGate
+        from unittest.mock import Mock
+        self.agent.wake = WakeGate("奶蛙奶蛙")
+        self.agent.recognizer = Mock()
+        self.agent.recognizer.recognize.side_effect = ["普通谈话", "奶娃奶蛙，挥手"]
+        previous = asyncio.create_task(asyncio.sleep(60))
+        self.agent.turn = previous
+        self.agent.wake_worker = asyncio.create_task(self.agent.recognize_wake())
+        try:
+            await self.agent.wake_queue.put([0])
+            await self.agent.wake_queue.put([1])
+            async with asyncio.timeout(2):
+                while not any(m.get("action") == "wave" for m in self.messages()):
+                    await asyncio.sleep(.01)
+            self.assertTrue(previous.cancelled())
+            self.assertEqual(["挥手"], [m["text"] for m in self.messages() if m.get("role") == "user"])
+            self.brain.answer.assert_not_awaited()
+        finally:
+            await self.agent.reset_wake()
+            await self.agent.interrupt()
+
     async def test_spoken_reply_can_start_with_gesture(self):
         self.speaker.synthesize.return_value = bytes(4800)
         self.brain.answer.return_value = "辛苦了，休息一下吧。"
