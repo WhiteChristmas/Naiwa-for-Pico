@@ -8,7 +8,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import com.example.picospatialdemo.pa7f3c912.ui.voice.PetMove
+import com.example.picospatialdemo.pa7f3c912.ui.voice.IdleStyle
+import com.pico.spatial.ui.platform.LocalVolumeViewPointManager
+import com.pico.spatial.ui.foundation.content.orientation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -63,12 +66,14 @@ fun MascotStage(
     state: VoiceUiState,
     speechLevel: () -> Float,
     onStopPreview: () -> Unit,
+    onReact: (PetMove) -> Unit,
     onSignature: () -> Unit,
     onStartListening: () -> Unit,
     onTogglePanel: () -> Unit,
     onExitApp: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val direction by LocalVolumeViewPointManager.current.viewpoint
     val assets = LocalContext.current.assets
     val files = remember(assets) { assets.list("").orEmpty().toSet() }
     var rigFailed by remember { mutableStateOf(false) }
@@ -108,6 +113,7 @@ fun MascotStage(
 
     Column(
         modifier = modifier
+            .rotate3D { direction.orientation }
             .fillMaxSize()
             .padding(horizontal = 16.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -124,6 +130,7 @@ fun MascotStage(
         MascotModelViewport(
             state = state,
             onRigError = { rigFailed = true },
+            onReact = onReact,
             avatar = avatar,
             canPerform = canPerform || state.preview != null,
             speechLevel = speechLevel,
@@ -225,6 +232,7 @@ private fun MascotModelViewport(
     state: VoiceUiState,
     speechLevel: () -> Float,
     onRigError: () -> Unit,
+    onReact: (PetMove) -> Unit,
     avatar: String,
     canPerform: Boolean,
     clip: String?,
@@ -249,7 +257,13 @@ private fun MascotModelViewport(
     }
 
     Box(
-        modifier = modifier.clickable(enabled = canPerform, onClickLabel = "${state.characterName}表演", onClick = onTap),
+        modifier = modifier.stageInteraction(
+            label = if (state.preview == null) "${state.characterName}表演" else "停止表演",
+            canTap = canPerform,
+            canReact = avatar == RIG && state.canPreview && state.preview == null && clip == null,
+            allowHover = state.idleStyle != IdleStyle.QUIET,
+            onTap = onTap, onReact = onReact,
+        ),
         contentAlignment = Alignment.Center,
     ) {
         SpatialModelView(

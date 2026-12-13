@@ -95,6 +95,10 @@ internal fun MotionPanel(state: VoiceUiState, send: (Event) -> Unit, modifier: M
                     }
                 }
             }
+            item {
+                Text("拖动调整位置 · 双击回中 · 长按抱抱", style = PicoTheme.typography.bodySmall,
+                    color = colors.labelSecondary)
+            }
             groups.forEachIndexed { group, moves ->
                 item {
                     Text(headings[group], style = PicoTheme.typography.labelMedium, color = colors.labelSecondary)

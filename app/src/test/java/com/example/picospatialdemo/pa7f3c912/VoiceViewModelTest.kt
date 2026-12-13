@@ -15,6 +15,7 @@ import com.example.picospatialdemo.pa7f3c912.ui.voice.reaction
 import com.example.picospatialdemo.pa7f3c912.ui.voice.VoiceViewModel
 import com.example.picospatialdemo.pa7f3c912.domain.model.PetMood
 import com.example.picospatialdemo.pa7f3c912.ui.voice.components.Act
+import com.example.picospatialdemo.pa7f3c912.ui.voice.components.StageOffset
 import com.example.picospatialdemo.pa7f3c912.ui.voice.components.petAct
 import com.example.picospatialdemo.pa7f3c912.ui.voice.components.poseAt
 import kotlinx.coroutines.Dispatchers
@@ -230,6 +231,15 @@ class VoiceViewModelTest {
         assertTrue(viewModel.uiState.value.isPanelOpen)
         viewModel.onEvent(Event.PanelVisibilityChanged(false))
         assertFalse(viewModel.uiState.value.isPanelOpen)
+    }
+
+    @Test
+    fun stageDragIsBoundedAndInvalidSamplesAreIgnored() {
+        val origin = StageOffset()
+        val moved = origin.move(200f, -200f, 100f, 420f, 380f)
+        assertEquals(StageOffset(50f, -30f, 48f), moved)
+        assertEquals(moved, moved.move(Float.NaN, 0f, 0f, 420f, 380f))
+        assertEquals(origin, moved.move(0f, 0f, -48f, 300f, 260f))
     }
 
     @Test

@@ -43,6 +43,10 @@ For coding tasks, install [Codex CLI](https://developers.openai.com/codex/nonint
 
 ## Default character · 奶蛙 (Naiwa)
 
+### V2.3 · Spatial interaction
+
+The mascot stage turns to the front, right, back or left using the PICO volume viewpoint. This uses no biometric eye tracking. Drag within the volume to reposition the character and double-tap to center it. Long-press for a hug. On devices providing pointer hover events, hovering for 2.2 seconds triggers a wink once. Quiet mode disables the spontaneous wink. Voice and active performances take priority.
+
 ### V2.2 · Codex task recovery
 
 During a temporary transport loss, an already running Codex job continues on the same bridge process within its original 180-second timeout. On reconnect the app asks for updates by task ID. It never resends the instruction. The task panel displays actual command, file-change and reply events. The bridge keeps up to 30 final summaries in memory for ten minutes. Restarting the bridge loses those summaries. Task IDs stay in the running app and are cleared on explicit disconnect or a change of computer. A deliberate stop cancels still-attached work. Other tools are not resumed.
