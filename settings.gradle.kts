@@ -27,6 +27,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Naiwa for Pico"
+rootProject.name = "VR Agent Companion"
 
 include(":app")

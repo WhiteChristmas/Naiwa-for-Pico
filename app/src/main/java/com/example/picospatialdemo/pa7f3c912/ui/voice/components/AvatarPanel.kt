@@ -249,7 +249,7 @@ private fun MascotModelViewport(
     }
 
     Box(
-        modifier = modifier.clickable(enabled = canPerform, onClickLabel = "奶蛙表演", onClick = onTap),
+        modifier = modifier.clickable(enabled = canPerform, onClickLabel = "${state.characterName}表演", onClick = onTap),
         contentAlignment = Alignment.Center,
     ) {
         SpatialModelView(
@@ -412,13 +412,13 @@ private fun resolveMascotSubtitle(state: VoiceUiState, laughing: Boolean): Strin
 
 private fun resolveMascotBadge(state: VoiceUiState, laughing: Boolean): String = when {
     state.preview != null -> "点我停止"
-    laughing -> "奶蛙"
-    state.phase == ConnectionPhase.ERROR || state.phase == ConnectionPhase.VOICE_ERROR -> "奶蛙 · 异常"
-    state.phase == ConnectionPhase.CONNECTING || state.phase == ConnectionPhase.VOICE_CONNECTING -> "奶蛙 · 连接中"
-    state.mood == PetMood.SPEAKING -> "奶蛙 · 正在说话"
-    state.mood == PetMood.LISTENING -> "奶蛙 · 聆听中"
-    state.mood == PetMood.WORKING -> "奶蛙 · 电脑处理中"
-    state.mood == PetMood.THINKING -> "奶蛙 · 思考中"
-    state.mood == PetMood.IDLE -> "奶蛙 · ${state.feeling.label}"
-    else -> "奶蛙"
+    laughing -> state.characterName
+    state.phase == ConnectionPhase.ERROR || state.phase == ConnectionPhase.VOICE_ERROR -> "${state.characterName} · 异常"
+    state.phase == ConnectionPhase.CONNECTING || state.phase == ConnectionPhase.VOICE_CONNECTING -> "${state.characterName} · 连接中"
+    state.mood == PetMood.SPEAKING -> "${state.characterName} · 正在说话"
+    state.mood == PetMood.LISTENING -> "${state.characterName} · 聆听中"
+    state.mood == PetMood.WORKING -> "${state.characterName} · 电脑处理中"
+    state.mood == PetMood.THINKING -> "${state.characterName} · 思考中"
+    state.mood == PetMood.IDLE -> "${state.characterName} · ${state.feeling.label}"
+    else -> state.characterName
 }

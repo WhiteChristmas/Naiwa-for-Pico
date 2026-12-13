@@ -30,7 +30,7 @@ fun ControlBar(state: VoiceUiState, onEvent: (Event) -> Unit) {
             value = state.draftText,
             onValueChange = { onEvent(Event.DraftTextChanged(it)) },
             modifier = Modifier.weight(1f),
-            placeholder = { Text(if (connected) "给奶蛙发消息" else "可以先输入，连接后发送") },
+            placeholder = { Text(if (connected) "给${state.characterName}发消息" else "可以先输入，连接后发送") },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = { if (canSend) onEvent(Event.SendTextClicked) }),
         )

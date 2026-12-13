@@ -35,7 +35,7 @@ class AgentRuntime:
     def description(self):
         asr = "SenseVoice" if self.recognizer else "text only"
         model = self.brain.model if self.brain else "local commands"
-        return f"Naiwa agent: ASR={asr}, LLM={model}, TTS={self.speaker.provider}"
+        return f"VR Agent Companion: ASR={asr}, LLM={model}, TTS={self.speaker.provider}"
 
     def session(self, ws):
         return AgentSession(ws, self.workspace, self.brain, self.speaker,

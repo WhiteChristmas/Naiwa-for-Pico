@@ -43,6 +43,8 @@ import com.example.picospatialdemo.pa7f3c912.ui.voice.components.VoiceIcon
 import com.example.picospatialdemo.pa7f3c912.ui.voice.components.WorkspaceBar
 import com.example.picospatialdemo.pa7f3c912.ui.voice.components.MotionPanel
 import com.pico.spatial.ui.design.PicoTheme
+import androidx.compose.ui.res.stringResource
+import com.example.picospatialdemo.pa7f3c912.R
 import com.pico.spatial.ui.design.Text
 
 @Composable
@@ -128,7 +130,7 @@ fun VoicePanelScreen(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             VoiceIcon(Glyph.Wave, tint = colors.interaction, size = 20.dp)
-            Text("奶蛙控制台", style = PicoTheme.typography.titleMedium)
+            Text(stringResource(R.string.console_title), style = PicoTheme.typography.titleMedium)
             Box(Modifier.size(8.dp).background(statusColor, CircleShape))
             Text(status, style = PicoTheme.typography.labelMedium, color = colors.labelPrimary)
             Text(

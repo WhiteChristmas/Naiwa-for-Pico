@@ -51,7 +51,7 @@ fun TranscriptPanel(state: VoiceUiState, showTasks: Boolean, onEvent: (Event) ->
                 ) {
                     VoiceIcon(Glyph.Tasks, tint = PicoTheme.colorScheme.interaction)
                     Text("还没有任务", style = PicoTheme.typography.titleLarge)
-                    Text("让奶蛙查看文件或运行测试后，就能在这里看进度。", color = PicoTheme.colorScheme.labelSecondary)
+                    Text("让${state.characterName}查看文件或运行测试后，就能在这里看进度。", color = PicoTheme.colorScheme.labelSecondary)
                 }
             }
             showTasks -> LazyColumn(
@@ -67,7 +67,7 @@ fun TranscriptPanel(state: VoiceUiState, showTasks: Boolean, onEvent: (Event) ->
                 reverseLayout = true,
                 verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.Bottom),
             ) {
-                items(state.transcripts.asReversed(), key = { it.id }) { TranscriptBubble(it) }
+                items(state.transcripts.asReversed(), key = { it.id }) { TranscriptBubble(it, state.characterName) }
             }
         }
     }
@@ -81,7 +81,7 @@ private fun Welcome(state: VoiceUiState, onPick: (String) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
     ) {
         item {
-            Text("嗨，我是奶蛙", style = PicoTheme.typography.headlineLarge)
+            Text("嗨，我是${state.characterName}", style = PicoTheme.typography.headlineLarge)
             Text(
                 when {
                     state.localAgent && !state.audioInput -> "语音识别不可用，打字也可以和我聊。"
@@ -99,7 +99,7 @@ private fun Welcome(state: VoiceUiState, onPick: (String) -> Unit) {
             )
         }
         if (state.localAgent) {
-            item { Suggestion(Glyph.Wave, "奶蛙，表演一套动作", onPick) }
+            item { Suggestion(Glyph.Wave, "${state.characterName}，表演一套动作", onPick) }
         }
         item { Suggestion(Glyph.Folder, "带我了解一下这个项目", onPick) }
         item { Suggestion(Glyph.Code, "帮我看看最近改了哪些代码", onPick) }
@@ -126,7 +126,7 @@ private fun Suggestion(icon: Glyph, text: String, onPick: (String) -> Unit) {
 }
 
 @Composable
-private fun TranscriptBubble(message: TranscriptMessage) {
+private fun TranscriptBubble(message: TranscriptMessage, characterName: String) {
     val colors = PicoTheme.colorScheme
     val mine = message.role == SpeakerRole.USER
     if (message.role == SpeakerRole.SYSTEM) {
@@ -135,7 +135,7 @@ private fun TranscriptBubble(message: TranscriptMessage) {
     }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
         if (!mine) {
-            Text("奶蛙", color = colors.interaction, style = PicoTheme.typography.labelMedium,
+            Text(characterName, color = colors.interaction, style = PicoTheme.typography.labelMedium,
                 modifier = Modifier.padding(start = 4.dp, bottom = 5.dp))
         }
         Text(

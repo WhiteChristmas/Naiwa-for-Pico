@@ -1,7 +1,7 @@
 [project]
 name = "pico-vr-voice-bridge"
 version = "0.1.0"
-description = "Naiwa modular voice agent and Gemini Live bridge for PICO Space Pro"
+description = "VR Agent Companion modular voice agent and Gemini Live bridge for PICO Space Pro"
 requires-python = ">=3.11"
 dependencies = [
     "google-genai>=3.2.0",

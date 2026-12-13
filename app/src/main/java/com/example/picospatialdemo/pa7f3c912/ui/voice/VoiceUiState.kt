@@ -6,6 +6,7 @@ import com.example.picospatialdemo.pa7f3c912.domain.model.ToolActivity
 import com.example.picospatialdemo.pa7f3c912.domain.model.TranscriptMessage
 
 data class VoiceUiState(
+    val characterName: String = DEFAULT_CHARACTER,
     val serverAddress: String = DEFAULT_BRIDGE_ADDRESS,
     val phase: ConnectionPhase = ConnectionPhase.DISCONNECTED,
     val statusDetail: String = "Ready to connect",
@@ -34,6 +35,7 @@ data class VoiceUiState(
             phase == ConnectionPhase.VOICE_ERROR
 
     companion object {
+        const val DEFAULT_CHARACTER = "奶蛙"
         const val DEFAULT_BRIDGE_ADDRESS = "192.168.31.113:8765"
     }
 }

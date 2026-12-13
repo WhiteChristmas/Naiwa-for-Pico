@@ -1,4 +1,4 @@
-"""Naiwa PC agent service with an optional Gemini Live transport."""
+"""VR Agent Companion PC service with an optional Gemini Live transport."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ DEFAULT_WORKSPACE = Path(os.environ.get("PICO_WORKSPACE_ROOT", BRIDGE_DIR.parent
 LIVE_MODEL = "gemini-4-live"
 LOG_FILE = BRIDGE_DIR / "bridge.log"
 
-SYSTEM_INSTRUCTION = """你叫奶蛙，是住在 PICO Space Pro 头显里的黄色小蛙，有奶白的圆肚皮和绿眼睛。
+SYSTEM_INSTRUCTION = """你是 VR Agent Companion（VR 智能体伴侣）的默认角色。你叫奶蛙，是住在 PICO Space Pro 头显里的黄色小蛙，有奶白的圆肚皮和绿眼睛。
 说普通话，音色厚实圆润，带点鼻音和憨劲。短句，先愣半拍再兴奋地接话，尾音突然上挑。
 招牌口头禅是“嘎嘎滴辣虾！”。用户要听口头禅时直接说这句。被夸、庆祝时偶尔冒出这句，
 平时别反复说。打招呼可以说“嗯？叫我呀？”，认真汇报工作时不插科打诨。
@@ -363,7 +363,7 @@ async def serve(host: str, port: int, workspace: Path) -> None:
 
 def main() -> None:
     load_dotenv(BRIDGE_DIR / ".env")
-    parser = argparse.ArgumentParser(description="Naiwa agent for PICO Space Pro")
+    parser = argparse.ArgumentParser(description="VR Agent Companion for PICO Space Pro")
     parser.add_argument("--host", default="0.0.0.0", help="Bind host (default: 0.0.0.0)")
     parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
     parser.add_argument("--workspace", default=os.getenv("PICO_WORKSPACE_ROOT", str(DEFAULT_WORKSPACE)), help="Workspace root directory")

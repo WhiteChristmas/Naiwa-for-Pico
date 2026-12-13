@@ -1,4 +1,8 @@
-# Naiwa for Pico
+# VR Agent Companion · VR 智能体伴侣
+
+A spatial AI companion for PICO with voice interaction, animated characters, local memory and a desktop agent that can delegate coding tasks to Codex. **Naiwa (奶蛙)** is the default character.
+
+The repository is now [WhiteChristmas/VR-Agent-Companion](https://github.com/WhiteChristmas/VR-Agent-Companion). Existing installs keep the same Android application ID, bridge settings, SQLite memory and character assets. The previous launcher still works.
 
 A native **PICO Spatial SDK** (`Android / Kotlin` + `SpatialUI`) client for **PICO Space Pro**. A Windows agent in `bridge/` coordinates speech, models, memory and tools over a single WebSocket.
 
@@ -18,7 +22,7 @@ For coding tasks, install [Codex CLI](https://developers.openai.com/codex/nonint
    cd bridge
    if (!(Test-Path .env)) { Copy-Item .env.example .env }
    uv run python setup_models.py
-   ..\start-naiwa.cmd
+   ..\start-vr-agent.cmd
    ```
 2. Run bridge unit tests:
    ```powershell
@@ -37,7 +41,7 @@ For coding tasks, install [Codex CLI](https://developers.openai.com/codex/nonint
    pico-cli app launch com.example.picospatialdemo.pa7f3c912
    ```
 
-## 奶蛙 (Naiwa)
+## Default character · 奶蛙 (Naiwa)
 
 ### V2.2 · Codex task recovery
 
@@ -102,6 +106,6 @@ The bundled `naiwa.glb` is a procedural fallback based on the supplied reference
 - [nailong-laugh.mp3](https://github.com/Lurek-st/codex-pet-naiwa-enhanced/blob/5dd3910c126a2adbffcf4aaa578fb1ff97efee54/assets/audio/nailong-laugh.mp3) from [Lurek-st's enhanced pet](https://github.com/Lurek-st/codex-pet-naiwa-enhanced#credits--致谢) enables a short laugh. Tap the avatar when disconnected or muted and idle. Tap again to stop. Third-party audio may have separate terms.
 
 ## Connecting on Windows
-After configuring `bridge/.env`, double-click `start-naiwa.cmd` on a trusted private network and keep the window open. Check that the address in the headset settings matches the address printed in the console. Close the window to stop the bridge. The bridge exposes PC tools to clients that can reach its port. Do not expose it on public networks.
+After configuring `bridge/.env`, double-click `start-vr-agent.cmd` on a trusted private network and keep the window open. Check that the address in the headset settings matches the address printed in the console. Close the window to stop the bridge. The bridge exposes PC tools to clients that can reach its port. Do not expose it on public networks.
 
 The headset retries lost PC connections after 1, 3 and 6 seconds. The bridge separately retries voice sessions, using a Gemini checkpoint when available. A voice outage leaves PC task updates active. A lost PC connection marks unfinished results as unknown until a recovery update arrives. Requests are never automatically replayed.
