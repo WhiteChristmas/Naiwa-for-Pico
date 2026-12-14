@@ -69,3 +69,18 @@ class DesktopTest(unittest.IsolatedAsyncioTestCase):
         result = await asyncio.wait_for(task, 2)
         self.assertIn("停止", result["error"])
         self.assertEqual("error", self.publish.call_args.kwargs["status"])
+
+    async def test_cli_stream_correlates_with_job_but_never_goes_to_headset(self):
+        async def execute(name, args, root, on_progress, on_cli):
+            on_cli("stdout", "desktop-only")
+            await on_progress("执行中")
+            return {"stdout": "ok"}
+
+        ws = AsyncMock()
+        agent = AgentSession(ws, Path.cwd(), None, None, None, self.memory, execute, self.jobs)
+        await agent.run_tool("run_codex_task", {})
+        calls = [call.kwargs for call in self.publish.call_args_list]
+        line, = [event for event in calls if event["type"] == "cli"]
+        self.assertEqual("desktop-only", line["line"])
+        self.assertEqual(line["id"], calls[-1]["id"])
+        self.assertNotIn("desktop-only", str(ws.send.await_args_list))

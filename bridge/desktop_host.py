@@ -17,7 +17,14 @@ def publish(**event):
     print("@vr " + json.dumps(event, ensure_ascii=True), flush=True)
 
 
+def cli_line(key, stream, line):
+    # Private process pipe only. Never send this data through a headset socket.
+    publish(type="cli", id=key, stream=stream, line=line)
+
+
 class ObservedSocket:
+    cli = staticmethod(cli_line)
+
     def __init__(self, socket):
         self.socket = socket
         self.peer = str(socket.remote_address[0])
@@ -53,6 +60,7 @@ class Desktop:
     def listening(self, runtime):
         self.runtime = runtime
         if runtime:
+            runtime.jobs.cli = cli_line
             runtime.jobs.observer = lambda job: publish(
                 type="tool", name="run_codex_task", id=job.key, summary=job.summary, status=job.status)
         publish(type="listening", address=self.host + ":8765",

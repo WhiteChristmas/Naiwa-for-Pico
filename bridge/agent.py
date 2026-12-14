@@ -129,7 +129,10 @@ class AgentSession:
         await update("正在执行…")
         await self.mood("working")
         try:
-            result = await self.execute(name, args, self.workspace, on_progress=update)
+            extra = {}
+            if job and self.jobs.cli:
+                extra["on_cli"] = lambda stream, line: self.jobs.cli(key, stream, line)
+            result = await self.execute(name, args, self.workspace, on_progress=update, **extra)
         except asyncio.CancelledError:
             if not job or not job.cancel_requested:
                 raise

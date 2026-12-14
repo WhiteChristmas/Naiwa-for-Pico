@@ -2,19 +2,26 @@ import React,{useEffect,useState} from "react"
 import {createRoot} from "react-dom/client"
 import {LayoutGrid,MessageCircle,Layers,Brain,Settings,Glasses,Box,ArrowUpRight,AudioLines,Terminal,Mic,Power,Check,Clock3,ChevronRight,PictureInPicture2,Minus,Plus,Trash2,Radio,Copy,Wifi,ChevronLeft,AlertCircle,LoaderCircle,Sparkles} from "lucide-react"
 import {Avatar} from "./Avatar"
+import {Console} from "./Console"
+import {record} from "./cli.mjs"
 import "./styles.css"
 
 // Keep the Windows process pipe independent of the user's console code page.
 const send=(type,params={})=>window.chrome.webview.postMessage(JSON.stringify({type,...params})
   .replace(/[^\x00-\x7f]/g,c=>"\\u"+c.charCodeAt(0).toString(16).padStart(4,"0")))
-const pages=[["概览",LayoutGrid],["对话",MessageCircle],["任务",Layers],["记忆",Brain],["角色",Box],["设置",Settings]]
+const pages=[["概览",LayoutGrid],["对话",MessageCircle],["任务",Layers],["记忆",Brain],["角色",Box],["设置",Settings],["Codex CLI",Terminal]]
 const status={starting:"正在启动",stopped:"服务已停止",listening:"服务运行中"}
 const names={run_codex_task:"Codex 任务",run_dev_command:"电脑命令",local_time:"查询时间",read_workspace_file:"读取文件",list_workspace_files:"查看目录",open_on_pc:"打开应用"}
 const labels={running:"执行中",done:"已完成",error:"未完成",unknown:"状态未知"}
 function App(){
+  const [selected,select]=useState("")
+  function openCli(id){select(id);go(6)}
+  function stop(id){if(confirm("停止本次 Codex 任务？已完成的修改会保留。"))send("cancel",{id})}
   const [page,go]=useState(0),[service,S]=useState({type:"starting"}),[clients,C]=useState({}),[tasks,T]=useState([]),[chat,H]=useState([]),[pet,P]=useState({}),[play,animate]=useState(),[memory,M]=useState({items:[]}),[note,N]=useState(""),[auto,A]=useState(false),[mini,B]=useState(false),[warning,W]=useState(""),[copied,copy]=useState(false),[logs,L]=useState([])
   const peers=Object.keys(clients),connected=peers.length>0,online=service.type==="listening"
   const running=tasks.filter(t=>t.status==="running").length
+  const jobs=tasks.filter(t=>t.name==="run_codex_task")
+  const live=jobs.find(t=>t.status==="running")
   useEffect(()=>{
     const receive=({data:e})=>{
       const time=new Date().toLocaleTimeString("zh-CN",{hour12:false})
@@ -29,7 +36,8 @@ function App(){
           T(old=>old.map(t=>t.peer===e.peer&&t.status==="running"?{...t,status:"unknown"}:t));break
         case "transcript": H(old=>[{...e,time},...old].slice(0,100));break
         case "pet":P(e);break
-        case "tool":T(old=>[{...e,time},...old.filter(t=>t.id!==e.id)].slice(0,100));break
+        case "cli":
+        case "tool":T(old=>record(old,e,time));break
         case "facts":M(e);break
         case "warning":W(e.message);log(e.message);break
         case "autorun":A(e.enabled);break
@@ -48,18 +56,28 @@ function App(){
   const systems=[["语音识别",Mic,service.asr],["语音合成",AudioLines,service.voice],["语言模型",Brain,service.model],["电脑工具",Terminal,online?(service.codex?"Codex CLI":"未找到 Codex"):""]]
   function task(t,detail){
     const Icon=t.status==="done"?Check:t.status==="running"?LoaderCircle:AlertCircle
+    if(t.name==="run_codex_task"){
+      const hint=t.status==="running"?t.stage||t.summary:t.summary
+      return <div key={t.id} className="line jump" onClick={()=>openCli(t.id)}>
+        <i className={t.status}><Terminal/></i>
+        <div className="cliStage"><b>Codex · {labels[t.status]} {t.failures>0&&<strong>{t.failures} 条命令失败</strong>}</b>
+          <span title={hint}>{hint}</span></div>
+        <time>{t.started}</time><button className="openCli">查看 CLI</button>
+      </div>
+    }
     const row=<div className="line"><i className={t.status}><Icon/></i><b>{names[t.name]||t.name}</b><small>{labels[t.status]}</small><time>{t.time}</time><ChevronRight/></div>
-    return detail?<details key={t.id}><summary>{row}</summary><pre>{t.summary}</pre>
-      {t.name==="run_codex_task"&&t.status==="running"&&<button onClick={()=>confirm("停止本次 Codex 任务？已完成的修改会保留。")&&send("cancel",{id:t.id})}>停止任务</button>}</details>:<div className="jump" key={t.id} onClick={()=>go(2)}>{row}</div>
+    return detail?<details key={t.id}><summary>{row}</summary><pre>{t.summary}</pre></details>:<div className="jump" key={t.id} onClick={()=>go(2)}>{row}</div>
   }
   const empty=<div className="empty"><Layers size={30}/><b>还没有任务</b><span>连上头显后，试着问「现在几点了？」</span></div>
-  if(mini)return <div className="mini"><button onClick={()=>send("mini")}><ChevronLeft/>控制台</button>{avatar}<b>奶蛙 · {connected?"已连接":status[service.type]}</b></div>
+  if(mini)return <div className="mini"><button onClick={()=>send("mini")}><ChevronLeft/>控制台</button>{avatar}
+    {live?<button className="caption" onClick={()=>{openCli(live.id);send("mini")}}>Codex · {live.stage||"执行中"}</button>:<b>奶蛙 · {connected?"已连接":status[service.type]}</b>}</div>
   return <><aside><div className="brand"><em><Glasses/></em><div>VR Agent<small>Companion</small></div></div>
-   {pages.map(([name,Icon],i)=><button key={i} className={page===i?"selected":""} onClick={()=>go(i)}><Icon/>{name}{i===2&&running>0&&<small>{running}</small>}</button>)}
-   <div className="bottom"><button onClick={()=>send("mini")}><PictureInPicture2/>迷你窗口</button><small>Windows · v4.0</small></div></aside>
+   {[0,1,2,6,3,4,5].map(i=>{const [name,Icon]=pages[i];return <button key={i} className={page===i?"selected":""} onClick={()=>i===6?openCli(live?.id||jobs[0]?.id):go(i)}><Icon/>{name}{i===2&&running>0&&<small>{running}</small>}{i===6&&live&&<Radio/>}</button>})}
+   <div className="bottom"><button onClick={()=>send("mini")}><PictureInPicture2/>迷你窗口</button><small>Windows · v4.1</small></div></aside>
    <main><header><h1>{pages[page][0]}</h1><span className={"pill "+(online?"online":"")}><span/>{status[service.type]}</span>
     <button onClick={()=>send("hide")} title="隐藏到系统托盘"><Minus/>收起到托盘</button></header>
     {warning&&<div className="warning" onClick={()=>W("")}>{warning} ×</div>}
+    {page===6&&<Console jobs={jobs} selected={selected} select={select} stop={stop}/>}
     {page===0&&<>
       <section className="hero"><div className="orbit"/><Sparkles className="stars"/>{avatar}
         <div className="intro"><div className="tag"><Glasses/> PICO SPACE PRO</div>

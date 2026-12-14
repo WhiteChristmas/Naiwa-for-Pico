@@ -22,6 +22,7 @@ class CodexJobs:
         self.active = {}
         self.finished = OrderedDict()
         self.observer = None
+        self.cli = None
 
     def register(self, owner):
         job = Job(uuid4().hex, asyncio.current_task(), owner)

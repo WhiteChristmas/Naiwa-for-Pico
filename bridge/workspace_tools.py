@@ -47,6 +47,7 @@ def is_destructive_command(command: str) -> bool:
 
 
 ProgressCallback = Callable[[str], Awaitable[None]]
+CliCallback = Callable[[str, str], None]
 
 
 def _build_subprocess_env() -> dict[str, str]:
@@ -107,12 +108,23 @@ def _format_codex_event(raw_line: str, state: dict[str, str]) -> str | None:
     item = event.get("item") or {}
     item_type = item.get("type")
     if item_type == "agent_message" and kind == "item.completed":
-        state["response"] = (item.get("text") or "").strip()
-        return "整理答复 · " + state["response"].replace("\n", " ")
+        message = (item.get("text") or "").strip()
+        if item.get("phase") == "commentary":
+            return "Codex · " + message.replace("\n", " ")
+        state["response"] = message
+        return "整理答复 · " + message.replace("\n", " ")
     if item_type == "command_execution":
         status = item.get("status")
-        label = "执行中" if kind == "item.started" else "命令失败" if status == "failed" else "命令结束"
-        return f"{label} · {item.get('command', '')}"
+        code = item.get("exit_code")
+        if code == -1 and "app runtime provisioning service is unavailable" in (item.get("aggregated_output") or ""):
+            state["launch_error"] = "Codex 运行服务不可用，命令未能启动。请查看电脑端 CLI 输出。"
+            return state["launch_error"]
+        if code == 0:
+            state.pop("launch_error", None)
+        failed = status == "failed" or code not in (None, 0)
+        label = "执行中" if kind == "item.started" else f"命令失败 ({code})" if failed else "命令结束"
+        command = re.split(r"\s-Command\s+", item.get("command") or "", maxsplit=1, flags=re.I)[-1]
+        return f"{label} · {command}"
     if item_type == "file_change":
         return ("正在修改 · " if kind == "item.started" else "已修改 · ") + ", ".join(change["path"] for change in item.get("changes", []))
     return None
@@ -125,6 +137,7 @@ async def run_streaming_subprocess(
     headline: str,
     on_progress: ProgressCallback | None = None,
     codex_prompt: str | None = None,
+    on_cli: CliCallback | None = None,
 ) -> dict[str, Any]:
     """Run a subprocess asynchronously while streaming live output/progress lines."""
     env = _build_subprocess_env()
@@ -140,12 +153,15 @@ async def run_streaming_subprocess(
         header = f"[{elapsed}s] {headline}"
         if not recent_lines:
             return header
-        return header + "\n" + "\n".join(recent_lines)
+        lines = reversed(recent_lines) if codex_prompt is not None else recent_lines
+        return header + "\n" + "\n".join(lines)
 
     async def emit_progress() -> None:
         if on_progress:
             await on_progress(format_progress())
 
+    if on_cli:
+        on_cli("launch", json.dumps(dict(command=subprocess.list2cmdline(cmd), cwd=str(cwd), prompt=codex_prompt)))
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         cwd=str(cwd),
@@ -165,8 +181,12 @@ async def run_streaming_subprocess(
             if not raw:
                 break
             line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+            if on_cli:
+                on_cli("stderr" if is_stderr else "stdout", line)
             if is_stderr:
                 stderr_chunks.append(line)
+                if codex_prompt is not None:
+                    continue
             elif codex_prompt is not None:
                 line = _format_codex_event(line, codex_state) or ""
             else:
@@ -197,12 +217,16 @@ async def run_streaming_subprocess(
             timeout=timeout_sec,
         )
     except asyncio.CancelledError:
+        if on_cli:
+            on_cli("system", "任务已中断")
         if proc.returncode is None:
             with contextlib.suppress(ProcessLookupError):
                 proc.kill()
             await proc.wait()
         raise
     except asyncio.TimeoutError:
+        if on_cli:
+            on_cli("system", f"超过 {timeout_sec} 秒，已停止")
         with contextlib.suppress(ProcessLookupError):
             proc.kill()
         await proc.wait()
@@ -217,8 +241,12 @@ async def run_streaming_subprocess(
             with contextlib.suppress(asyncio.CancelledError):
                 await ticker_task
 
+    if on_cli:
+        on_cli("exit", str(proc.returncode))
     stdout_text = "\n".join(stdout_chunks).strip()
     if codex_prompt is not None:
+        if "launch_error" in codex_state:
+            return {"exit_code": proc.returncode or 1, "stdout": "", "stderr": codex_state["launch_error"]}
         if "error" in codex_state:
             return {"exit_code": proc.returncode or 1, "stdout": "", "stderr": codex_state["error"][-1500:]}
         if proc.returncode == 0:
@@ -270,6 +298,7 @@ async def execute_tool(
     args: dict[str, Any],
     workspace: Path,
     on_progress: ProgressCallback | None = None,
+    on_cli: CliCallback | None = None,
 ) -> dict[str, Any]:
     """Execute a declared workspace/PC tool and return a JSON-serializable result dict."""
     try:
@@ -333,6 +362,7 @@ async def execute_tool(
                 "Codex",
                 on_progress=on_progress,
                 codex_prompt=prompt,
+                on_cli=on_cli,
             )
 
         if name in EXTENSIONS:

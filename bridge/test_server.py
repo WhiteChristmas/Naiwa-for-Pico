@@ -86,7 +86,7 @@ class BridgeHelpersTest(unittest.TestCase):
             asyncio.run(workspace_tools.execute_tool("run_codex_task", {"prompt": "修复测试"}, self.workspace))
             run.assert_awaited_once_with(
                 ["codex.exe", "exec", "--json", "--sandbox", "workspace-write", "-"],
-                self.workspace, 180, "Codex", on_progress=None, codex_prompt="修复测试",
+                self.workspace, 180, "Codex", on_progress=None, codex_prompt="修复测试", on_cli=None,
             )
 
     def test_codex_jsonl_and_utf8_stdin(self) -> None:
@@ -107,6 +107,39 @@ for text in ['initial', prompt]:
         self.assertIn("git status", workspace_tools._format_codex_event(line, state))
         workspace_tools._format_codex_event('{"type":"turn.failed","error":{"message":"login required"}}', state)
         self.assertEqual("login required", state["error"])
+
+    def test_cli_preserves_fast_output_on_private_pipe_only(self):
+        script = """
+import json,sys
+sys.stdin.buffer.read()
+print("diagnostic", file=sys.stderr)
+print(json.dumps(dict(type="item.completed",item=dict(type="command_execution",exit_code=0,
+    command="echo test", aggregated_output="private-output"*900))))
+print(json.dumps(dict(type="item.completed",item=dict(type="agent_message",text="done"))))
+"""
+        lines = []
+        result = asyncio.run(workspace_tools.run_streaming_subprocess(
+            [sys.executable, "-c", script], self.workspace, 10, "Codex", codex_prompt="test",
+            on_cli=lambda stream, line: lines.append((stream, line))))
+        self.assertEqual("launch", lines[0][0])
+        self.assertEqual(("exit", "0"), lines[-1])
+        self.assertIn(("stderr", "diagnostic"), lines)
+        stdout = [json.loads(line) for stream, line in lines if stream == "stdout"]
+        self.assertEqual("private-output"*900, stdout[0]["item"]["aggregated_output"])
+        self.assertEqual("done", result["stdout"])
+
+    def test_codex_runtime_failure_overrides_successful_cli_exit(self):
+        script = """
+import json,sys
+sys.stdin.buffer.read()
+print(json.dumps(dict(type="item.completed",item=dict(type="command_execution",exit_code=-1,
+    status="failed", aggregated_output="app runtime provisioning service is unavailable"))))
+print(json.dumps(dict(type="item.completed",item=dict(type="agent_message",text="not executed"))))
+"""
+        result = asyncio.run(workspace_tools.run_streaming_subprocess(
+            [sys.executable, "-c", script], self.workspace, 10, "Codex", codex_prompt="test"))
+        self.assertNotEqual(0, result["exit_code"])
+        self.assertIn("未能启动", result["stderr"])
 
     def test_list_workspace_files_returns_root_entries(self) -> None:
         result = asyncio.run(workspace_tools.execute_tool("list_workspace_files", {"relative_dir": "."}, self.workspace))

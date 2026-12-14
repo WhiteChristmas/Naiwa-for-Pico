@@ -1,0 +1,29 @@
+.terminal{background:#151823;color:#dce1ed;display:flex;flex-direction:column;height:calc(100vh - 112px);min-height:380px;overflow:hidden;padding:0;border:none;border-radius:16px}
+.terminal.wide{position:fixed;inset:0;z-index:8;height:100vh;margin:0;border-radius:0}
+.terminal:last-child{margin-bottom:0}
+.bar{display:flex;align-items:center;gap:10px;background:#222639;padding:10px 16px;font-size:13px}
+.bar select,.bar input{min-width:0;flex:1;color:#edf0fa;background:#161a27;border-radius:7px;padding:8px;border:1px solid #373d55;font:inherit}
+.bar button{color:#bcc3d7;font-size:13px;padding:7px 9px;gap:5px;border-radius:7px;white-space:nowrap}
+.bar button:hover,.bar .active{color:white;background:#444868}
+.bar button svg{width:15px;height:15px}
+.bar .stop{color:#ffb5ac;background:#543744}
+.tools{background:#1b1f30;gap:4px;flex-wrap:wrap}
+.tools input{margin:0 6px}
+.stream{overflow:auto;flex:1;padding:16px 18px;font:13px/1.65 Consolas,"Microsoft YaHei UI",monospace;scrollbar-color:#434a62 #151823;overflow-anchor:none;outline:none}
+.entry{display:flex;gap:16px;padding:4px 0}
+.entry code{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
+.entry time,.terminal .meta{color:#939db5}
+.terminal .command,.terminal .launch{color:#c0b1ff}
+.terminal .fail{color:#ff9e97;overflow-wrap:anywhere}
+.terminal .answer{color:#aad8ff}
+.terminal .stderr{color:#efc595}
+.terminal .success,.onair{color:#7fe3c2}
+.foot{gap:18px;color:#b9c0d6;font-size:12px}
+.foot span:last-child{margin-left:auto}
+.cliStage{min-width:0;flex:1}
+.cliStage span,.mini .caption{display:block;font-size:12px;color:#727991;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;max-width:100%}
+.mini{min-width:0;grid-template-columns:minmax(0,1fr)}
+.cliStage b{display:flex;align-items:center;gap:8px}
+.cliStage strong{font-size:12px;font-weight:500;color:#b75537}
+.line .openCli{font-size:12px;color:var(--accent);background:#eeebff;padding:5px 8px}
+.cliHint{font-size:13px;padding:0 0 14px;margin:0}

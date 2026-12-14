@@ -212,7 +212,10 @@ class BridgeSession:
             )
 
         try:
-            result = await execute_tool(call_name, call_args, self.workspace, on_progress=emit_progress)
+            extra = {}
+            if call_name == "run_codex_task" and getattr(self.ws, "cli", None):
+                extra["on_cli"] = lambda stream, line: self.ws.cli(call_key, stream, line)
+            result = await execute_tool(call_name, call_args, self.workspace, on_progress=emit_progress, **extra)
             elapsed = int(time.monotonic() - started)
             status = "error" if ("error" in result and len(result) == 1) or int(result.get("exit_code", 0)) != 0 else "done"
             log_event(f"TOOL {status.upper()}: {call_name} ({elapsed}s) -> {json.dumps(result, ensure_ascii=False)[:240]}")
