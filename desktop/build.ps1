@@ -1,0 +1,26 @@
+$ErrorActionPreference = 'Stop'
+Push-Location $PSScriptRoot
+try {
+New-Item -ItemType Directory -Force build/ui | Out-Null
+if (!(Test-Path build/sdk/lib/net462/Microsoft.Web.WebView2.WinForms.dll)) {
+    $version = '1.0.3405.78'
+    Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$version/microsoft.web.webview2.$version.nupkg" -OutFile build/sdk.zip -UseBasicParsing
+    if ((Get-FileHash build/sdk.zip).Hash -ne 'D035807B2AABA871E8C014759626F566E96934E6CE6F0587056EE81D5228C373') { throw 'SDK checksum mismatch' }
+    Expand-Archive build/sdk.zip build/sdk -Force
+}
+Copy-Item build/sdk/lib/net462/*.dll build
+Copy-Item build/sdk/runtimes/win-x64/native/WebView2Loader.dll build
+if (!(Test-Path node_modules/.bin/esbuild.cmd)) {
+    npm.cmd ci --no-audit --no-fund
+    if ($LASTEXITCODE) { throw 'npm ci failed' }
+}
+npm.cmd run build
+if ($LASTEXITCODE) { throw 'UI build failed' }
+Copy-Item index.html build/ui
+$asset = '../app/src/main/assets/naiwa-animated.glb'
+if (Test-Path $asset) { Copy-Item $asset build/ui/avatar.glb }
+& "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 /codepage:65001 /out:build/VRCompanion.exe /r:System.Web.Extensions.dll /r:build/Microsoft.Web.WebView2.Core.dll /r:build/Microsoft.Web.WebView2.WinForms.dll Companion.cs
+if ($LASTEXITCODE) { throw 'Desktop build failed' }
+} finally {
+    Pop-Location
+}

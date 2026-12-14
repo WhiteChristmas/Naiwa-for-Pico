@@ -16,6 +16,11 @@ class Memory:
             db.execute("""CREATE TABLE IF NOT EXISTS preferences(
                 scope TEXT PRIMARY KEY, share_facts INTEGER NOT NULL DEFAULT 1, reminder TEXT)""")
 
+    def sharing(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            row = db.execute("SELECT share_facts FROM preferences WHERE scope=?", (self.scope,)).fetchone()
+            return not row or bool(row[0])
+
     def model_facts(self):
         with closing(sqlite3.connect(self.path)) as db:
             return [row[0] for row in db.execute("""

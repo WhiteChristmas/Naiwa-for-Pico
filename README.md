@@ -12,6 +12,14 @@ A native **PICO Spatial SDK** (`Android / Kotlin` + `SpatialUI`) client for **PI
 - **PC agent** — `runtime.py` shares model instances across connections. Each `AgentSession` owns its voice detector, last six exchanges and active tasks. The headset can connect for text before granting microphone access.
 - **3D Avatar Panel** — Tap the idle mascot for “嘎嘎滴辣虾！” or say “说口头禅” or “跳个舞” in agent mode. The bundled `naiwa-gaga.wav` is synthesized speech with a custom pitch contour. The app can play it offline. With the optional laugh installed, offline taps alternate between performances after each clip ends.
 
+## Windows control center (v4.0)
+
+Once the bridge environment and local avatar are set up, run `powershell -ExecutionPolicy Bypass -File desktop\build.ps1` from the repository root (Windows x64, Node/npm, .NET Framework 4.8 and WebView2 Runtime). Double-click `desktop\build\VRCompanion.exe` in place. Rebuild after replacing the character asset. The first build downloads a checksum-pinned WebView2 SDK and the dependencies in the npm lockfile.
+
+Use this app or the console launcher, one at a time. The app starts its own bridge on port 8765 on the preferred Private IPv4 network. **Only use on a trusted LAN. The headset endpoint grants access to PC tools without a pairing challenge.** No desktop management port is opened. Closing the window hides it. Double-click the tray icon to restore it or right-click to quit and stop the service. Windows login startup is opt-in.
+
+The desktop shows recent transcripts and tasks in RAM, including Codex jobs that outlive a headset connection. Stopping Codex does not undo earlier changes. Project memories use the same SQLite store as the headset. The model and voice fields apply to the current service session only. The always-on-top mini window and action previews run on this PC.
+
 ## Setup & Run
 
 ### 1. PC Bridge (`bridge/`)

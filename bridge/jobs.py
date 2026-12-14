@@ -14,12 +14,14 @@ class Job:
     owner: object
     summary: str = "已提交给 Codex，等待进度…"
     status: str = "running"
+    cancel_requested: bool = False
 
 
 class CodexJobs:
     def __init__(self):
         self.active = {}
         self.finished = OrderedDict()
+        self.observer = None
 
     def register(self, owner):
         job = Job(uuid4().hex, asyncio.current_task(), owner)
@@ -32,6 +34,8 @@ class CodexJobs:
         if job.status == "running":
             job.status = "unknown"
             job.summary = "任务已中止，请核对工作区。"
+            if self.observer:
+                self.observer(job)
         job.owner = None
         job.task = None
         self.finished[job.key] = job
@@ -48,6 +52,8 @@ class CodexJobs:
     async def publish(self, job, summary, status):
         job.status = status
         job.summary = summary[:600]
+        if self.observer:
+            self.observer(job)
         owner = job.owner
         if owner is None:
             return

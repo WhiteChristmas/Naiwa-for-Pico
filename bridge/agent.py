@@ -130,6 +130,10 @@ class AgentSession:
         await self.mood("working")
         try:
             result = await self.execute(name, args, self.workspace, on_progress=update)
+        except asyncio.CancelledError:
+            if not job or not job.cancel_requested:
+                raise
+            result = {"error": "已在电脑端停止 Codex，已完成的修改仍会保留。"}
         except Exception as exc:
             result = {"error": type(exc).__name__}
         error = "error" in result or result.get("exit_code", 0) != 0

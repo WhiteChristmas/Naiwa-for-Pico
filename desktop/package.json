@@ -1,0 +1,15 @@
+{
+  "name": "vr-agent-companion",
+  "version": "4.0.0",
+  "scripts": {
+    "build": "esbuild src.jsx --bundle --minify --outfile=build/ui/app.js"
+  },
+  "type": "commonjs",
+  "dependencies": {
+    "esbuild": "^0.28.2",
+    "lucide-react": "^1.91.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "three": "^0.187.0"
+  }
+}

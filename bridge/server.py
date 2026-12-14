@@ -325,7 +325,7 @@ class BridgeSession:
             await self.close_live()
 
 
-async def serve(host: str, port: int, workspace: Path) -> None:
+async def serve(host: str, port: int, workspace: Path, desktop=None) -> None:
     load_dotenv(BRIDGE_DIR / ".env")
     mode = os.getenv("NAIWA_MODE", "agent").lower()
     if mode not in ("agent", "local", "live"):
@@ -343,20 +343,26 @@ async def serve(host: str, port: int, workspace: Path) -> None:
 
     async def on_connect(ws: ServerConnection) -> None:
         remote = getattr(ws, "remote_address", None)
+        if desktop:
+            ws = desktop.observe(ws)
         log_event(f"VR client connected: {remote}")
         if mode == "live":
             bridge = BridgeSession(ws, client, workspace)
         else:
             bridge = runtime.session(ws)
-        await send_json(ws, {"type": "status", "state": "ready", "detail": f"Connected to bridge ({workspace})"})
         try:
+            await send_json(ws, {"type": "status", "state": "ready", "detail": f"Connected to bridge ({workspace})"})
             await bridge.handle_client_messages()
         except websockets.ConnectionClosed:
             pass
         finally:
+            if desktop:
+                desktop.disconnected(ws)
             log_event(f"VR client disconnected: {remote}")
 
     async with websockets.serve(on_connect, host, port, max_size=MAX_MESSAGE_BYTES):
+        if desktop:
+            desktop.listening(runtime if mode != "live" else None)
         log_event(f"PICO VR Voice Bridge listening on ws://{host}:{port} (workspace={workspace})")
         await asyncio.Future()
 
