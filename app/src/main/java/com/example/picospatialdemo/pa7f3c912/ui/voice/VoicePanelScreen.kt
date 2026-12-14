@@ -42,6 +42,7 @@ import com.example.picospatialdemo.pa7f3c912.ui.voice.components.TranscriptPanel
 import com.example.picospatialdemo.pa7f3c912.ui.voice.components.VoiceIcon
 import com.example.picospatialdemo.pa7f3c912.ui.voice.components.WorkspaceBar
 import com.example.picospatialdemo.pa7f3c912.ui.voice.components.MotionPanel
+import com.example.picospatialdemo.pa7f3c912.ui.voice.components.SpacePanel
 import com.pico.spatial.ui.design.PicoTheme
 import androidx.compose.ui.res.stringResource
 import com.example.picospatialdemo.pa7f3c912.R
@@ -155,7 +156,13 @@ fun VoicePanelScreen(
             )
         }
         WorkspaceBar(state, tab, { tab = it }, dispatch)
-        if (tab == 2) {
+        if (tab == 3) {
+            SpacePanel(state, Modifier.weight(1f)) { question, jpeg ->
+                viewModel.sendImage(question, jpeg, state.visionModel, state.serverAddress).also {
+                    if (it) tab = 0
+                }
+            }
+        } else if (tab == 2) {
             MotionPanel(state, dispatch, Modifier.weight(1f))
         } else {
             TranscriptPanel(state, tab == 1, dispatch, Modifier.weight(1f))

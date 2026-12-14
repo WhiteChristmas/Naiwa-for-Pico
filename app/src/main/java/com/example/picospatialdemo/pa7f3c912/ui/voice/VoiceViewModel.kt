@@ -85,10 +85,21 @@ class VoiceViewModel(
         }
     }
 
+    fun sendImage(question: String, jpeg: String, expectedModel: String, expectedAddress: String): Boolean {
+        val state = _uiState.value
+        if (state.phase != ConnectionPhase.CONNECTED || state.visionModel.isBlank() ||
+            state.visionModel != expectedModel || state.serverAddress != expectedAddress ||
+            question.isBlank() || question.length > 500 || jpeg.length !in 1..1_400_000) return false
+        if (!repository.sendImage(question, jpeg)) return false
+        stopMoves()
+        return true
+    }
+
     fun onEvent(event: Event) {
         if (event == Event.StartListeningClicked || event == Event.DisconnectClicked ||
             event == Event.SendTextClicked || event == Event.PlaySignature) stopMoves()
         when (event) {
+            is Event.ViewpointChanged -> _uiState.update { it.copy(viewpoint = event.label) }
             is Event.ChangeOutfit -> _uiState.update { it.copy(outfit = event.outfit) }
             is Event.BreakReminders -> {
                 if (!event.enabled && _uiState.value.preview?.isBreak == true) stopMoves()
@@ -238,6 +249,7 @@ class VoiceViewModel(
                     it.copy(
                         phase = if (retry) ConnectionPhase.CONNECTING else event.phase,
                         statusDetail = if (retry) "正在重连电脑（$attempts/3）" else event.detail.ifBlank { it.statusDetail },
+                        visionModel = if (lost) "" else it.visionModel,
                         localAgent = !lost && it.localAgent,
                         audioInput = lost || it.audioInput,
                         mood = if (event.agentBusy) PetMood.THINKING else PetMood.IDLE,
@@ -255,7 +267,7 @@ class VoiceViewModel(
             }
 
             is VoiceBridgeEvent.AgentReady -> {
-                _uiState.update { it.copy(localAgent = true, audioInput = event.audioInput) }
+                _uiState.update { it.copy(localAgent = true, audioInput = event.audioInput, visionModel = event.visionModel) }
             }
 
             is VoiceBridgeEvent.Pet -> {

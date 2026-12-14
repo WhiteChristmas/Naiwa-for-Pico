@@ -18,5 +18,7 @@ interface VoiceAgentRepository {
 
     fun sendText(text: String)
 
+    fun sendImage(question: String, jpeg: String): Boolean = false
+
     fun release()
 }

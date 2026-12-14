@@ -19,7 +19,7 @@ from google.genai import types
 import websockets
 from websockets.asyncio.server import ServerConnection
 
-from runtime import AgentRuntime
+from runtime import AgentRuntime, MAX_MESSAGE_BYTES
 from speech import LivePcm
 from workspace_tools import execute_tool, tool_declarations
 from extensions import install_extensions
@@ -356,7 +356,7 @@ async def serve(host: str, port: int, workspace: Path) -> None:
         finally:
             log_event(f"VR client disconnected: {remote}")
 
-    async with websockets.serve(on_connect, host, port, max_size=4 * 1024 * 1024):
+    async with websockets.serve(on_connect, host, port, max_size=MAX_MESSAGE_BYTES):
         log_event(f"PICO VR Voice Bridge listening on ws://{host}:{port} (workspace={workspace})")
         await asyncio.Future()
 

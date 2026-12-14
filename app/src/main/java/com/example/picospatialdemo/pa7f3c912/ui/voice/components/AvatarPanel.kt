@@ -66,6 +66,7 @@ fun MascotStage(
     state: VoiceUiState,
     speechLevel: () -> Float,
     onStopPreview: () -> Unit,
+    onViewpoint: (String) -> Unit,
     onReact: (PetMove) -> Unit,
     onSignature: () -> Unit,
     onStartListening: () -> Unit,
@@ -74,6 +75,14 @@ fun MascotStage(
     modifier: Modifier = Modifier,
 ) {
     val direction by LocalVolumeViewPointManager.current.viewpoint
+    LaunchedEffect(direction) {
+        onViewpoint(when (direction.name) {
+            "Back" -> "背面"
+            "Right" -> "右侧"
+            "Left" -> "左侧"
+            else -> "正面"
+        })
+    }
     val assets = LocalContext.current.assets
     val files = remember(assets) { assets.list("").orEmpty().toSet() }
     var rigFailed by remember { mutableStateOf(false) }

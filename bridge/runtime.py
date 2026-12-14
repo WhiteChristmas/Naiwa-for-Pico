@@ -10,6 +10,9 @@ from speech import Recognizer, Speaker
 from workspace_tools import execute_tool, tool_declarations
 
 
+MAX_MESSAGE_BYTES = 4 * 1024 * 1024
+
+
 def load_recognizer():
     try:
         # Validate before entering native model loaders, which can abort on bad files.

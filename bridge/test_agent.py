@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import struct
 import tempfile
@@ -13,7 +14,7 @@ from brain import Brain
 from commands import GESTURES, SHOW, SIGNATURE, gesture_sequence, pet_reply
 from extensions import install_extensions
 from memory import Memory
-from runtime import AgentRuntime, load_recognizer
+from runtime import AgentRuntime, MAX_MESSAGE_BYTES, load_recognizer
 from speech import LivePcm, Speaker, make_tail_ramp, prepare_pcm_for_playback, strip_wav_header
 from workspace_tools import execute_tool, tool_declarations
 
@@ -294,6 +295,80 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
         with patch("speech.windows_speech", new_callable=AsyncMock, return_value=b"ab"):
             self.assertEqual(b"ab", await Speaker(client).synthesize("查看记忆", local=True))
             client.aio.models.generate_content.assert_not_awaited()
+
+    async def test_picture_turn_is_isolated_and_spoken_locally(self):
+        self.agent.history.append(("user", "private"))
+        self.memory.command("记住隐私")
+        self.brain.describe.return_value = "电脑在桌面右边。"
+        jpeg = b"\xff\xd8\xff\xdb\xff\xd9"
+        await self.agent.inspect_image(dict(jpeg=base64.b64encode(jpeg).decode(), question="电脑在哪？"))
+        self.brain.describe.assert_awaited_once_with(jpeg, "电脑在哪？")
+        self.brain.answer.assert_not_awaited()
+        self.speaker.synthesize.assert_awaited_once_with("电脑在桌面右边。", local=True)
+        self.assertEqual([("user", "private")], list(self.agent.history))
+        self.assertEqual(["隐私"], self.memory.facts())
+        self.assertEqual("idle", self.messages()[-1]["state"])
+
+    async def test_reject_invalid_images_and_unsupported_mode(self):
+        for data in ({}, {"jpeg": "bad!"}, {"jpeg": "AAAA"}, {"jpeg": "x"*1400001}):
+            await self.agent.inspect_image(dict(data, question="描述场景"))
+        self.brain.describe.assert_not_awaited()
+        self.agent.brain = None
+        await self.agent.inspect_image({"jpeg": "/9j//9k=", "question": "描述场景"})
+        self.assertIn("未配置", self.messages()[-1]["text"])
+        self.speaker.synthesize.assert_not_awaited()
+
+    async def test_image_websocket_round_trip_never_runs_pc_tools(self):
+        import websockets
+        self.brain.model = "fixture-vision"
+        self.brain.describe.return_value = "左边是盆栽，右边是电脑。"
+        execute = AsyncMock()
+
+        async def session(ws):
+            agent = AgentSession(ws, self.root, self.brain, self.speaker, None, self.memory, execute)
+            await agent.handle_client_messages()
+
+        async with asyncio.timeout(4), websockets.serve(session, "127.0.0.1", 0, max_size=MAX_MESSAGE_BYTES) as server:
+            port = server.sockets[0].getsockname()[1]
+            async with websockets.connect(f"ws://127.0.0.1:{port}") as socket:
+                await socket.send('{"type":"start"}')
+                status = json.loads(await socket.recv())
+                self.assertEqual("fixture-vision", status["vision_model"])
+                # Large enough to exercise framing without using a personal image.
+                payload = b"\xff\xd8\xff" + bytes(820000) + b"\xff\xd9"
+                await socket.send(json.dumps(dict(type="image", question="左右有什么？",
+                                                   jpeg=base64.b64encode(payload).decode())))
+                frames = []
+                while True:
+                    frame = json.loads(await socket.recv())
+                    frames.append(frame)
+                    if frame.get("state") == "idle":
+                        break
+                await socket.send('{"type":"stop"}')
+        self.assertIn("左边是盆栽，右边是电脑。", [f.get("text") for f in frames])
+        self.brain.describe.assert_awaited_once_with(payload, "左右有什么？")
+        self.brain.answer.assert_not_awaited()
+        execute.assert_not_awaited()
+
+    async def test_vision_adapters_do_not_offer_tools(self):
+        client = AsyncMock()
+        brain = Brain(client, "private", [])
+        brain.endpoint = ""
+        client.aio.models.generate_content.return_value.text = "桌面"
+        image = b"\xff\xd8\xff\xd9"
+        self.assertEqual("桌面", await brain.describe(image, "位置"))
+        call = client.aio.models.generate_content.await_args.kwargs
+        self.assertIsNone(call["config"].tools)
+        self.assertEqual(image, call["contents"][0].inline_data.data)
+        brain.endpoint = "http://localhost/v1/chat/completions"
+        response = httpx.Response(200, request=httpx.Request("POST", brain.endpoint),
+                                  json={"choices": [{"message": {"content": "电脑"}}]})
+        with patch("httpx.AsyncClient.post", new_callable=AsyncMock, return_value=response) as post:
+            self.assertEqual("电脑", await brain.describe(image, "位置"))
+        body = post.await_args.kwargs["json"]
+        self.assertNotIn("tools", body)
+        self.assertNotIn("private", str(body))
+        self.assertEqual("image_url", body["messages"][1]["content"][1]["type"])
 
     async def test_chat_completions_round_trip(self):
         install_extensions()

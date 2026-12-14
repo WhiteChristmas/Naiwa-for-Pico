@@ -87,10 +87,10 @@ fun WorkspaceBar(state: VoiceUiState, tab: Int, onSelect: (Int) -> Unit, onEvent
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         val size = SegmentControlDefaults.Regular
         SegmentControl(
-            modifier = Modifier.width(360.dp).height(size.height),
+            modifier = Modifier.width(430.dp).height(size.height),
             cornerRadius = size.containerCornerRadius(),
         ) {
-            listOf("对话", if (running == 0) "任务" else "执行中 · $running", "动作").forEachIndexed { index, label ->
+            listOf("对话", if (running == 0) "任务" else "执行中 · $running", "动作", "空间").forEachIndexed { index, label ->
                 SegmentItem(
                     selected = tab == index,
                     onClick = { onSelect(index) },
@@ -101,7 +101,7 @@ fun WorkspaceBar(state: VoiceUiState, tab: Int, onSelect: (Int) -> Unit, onEvent
             }
         }
         Spacer(Modifier.weight(1f))
-        if (tab != 2 && (state.transcripts.isNotEmpty() || state.toolActivities.isNotEmpty())) {
+        if (tab < 2 && (state.transcripts.isNotEmpty() || state.toolActivities.isNotEmpty())) {
             IconButton(onClick = { confirmClear = true }) { VoiceIcon(Glyph.Clear, "清空记录") }
         }
         IconButton(onClick = { settings = true }) { VoiceIcon(Glyph.Sliders, "连接设置") }

@@ -15,6 +15,8 @@ data class Outfit(val headwear: Headwear = Headwear.NONE, val studio: Boolean = 
 
 data class VoiceUiState(
     val outfit: Outfit = Outfit(),
+    val visionModel: String = "",
+    val viewpoint: String = "正面",
     val characterName: String = DEFAULT_CHARACTER,
     val serverAddress: String = DEFAULT_BRIDGE_ADDRESS,
     val phase: ConnectionPhase = ConnectionPhase.DISCONNECTED,
@@ -70,6 +72,7 @@ sealed interface Event {
     data class DraftTextChanged(val value: String) : Event
 
     data object SendTextClicked : Event
+    data class ViewpointChanged(val label: String) : Event
     data class ChangeOutfit(val outfit: Outfit) : Event
     data class BreakReminders(val enabled: Boolean) : Event
     data object BreakDue : Event

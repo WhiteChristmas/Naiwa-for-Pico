@@ -149,6 +149,10 @@ class BridgeVoiceRepository(
 
     override fun speechLevel() = audioEngine.speechLevel()
 
+    override fun sendImage(question: String, jpeg: String): Boolean =
+        webSocket?.send(JSONObject().put("type", "image").put("question", question)
+            .put("jpeg", jpeg).toString()) == true
+
     override fun sendText(text: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
@@ -178,7 +182,7 @@ class BridgeVoiceRepository(
                     ConnectionPhase.VOICE_CONNECTING, ConnectionPhase.VOICE_ERROR -> audioEngine.stop()
                     ConnectionPhase.CONNECTED -> if (state == "connected") {
                         val input = json.optBoolean("audio_input", true)
-                        if (json.has("audio_input")) _events.tryEmit(VoiceBridgeEvent.AgentReady(input))
+                        if (json.has("audio_input")) _events.tryEmit(VoiceBridgeEvent.AgentReady(input, json.optString("vision_model")))
                         webSocket?.let { startAudio(it, input) }
                     }
                     ConnectionPhase.CONNECTING -> Unit

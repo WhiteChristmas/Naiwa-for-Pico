@@ -43,6 +43,12 @@ For coding tasks, install [Codex CLI](https://developers.openai.com/codex/nonint
 
 ## Default character · 奶蛙 (Naiwa)
 
+### V3.0 · User-selected spatial images
+
+Open **空间** to see the current volume viewpoint, stage and an optional photo picker. No camera, continuous capture or eye-tracking permissions are requested. A selected picture is resized on the headset (maximum edge 1024 pixels), re-encoded as JPEG and analyzed locally for lighting across three regions. The preview is in memory only and is discarded when leaving the tab.
+
+In agent mode with a configured image-capable Gemini or Chat Completions model, enter a question and review the destination before pressing **确认发送**. The image and question travel via the PC WebSocket to that model. Use a trusted network. Provider retention policies may apply. Image turns have no computer tools or long-term memory context. Replies appear in chat and use local speech if enabled. Local-only and Live sessions support the on-device preview only. Scene understanding is limited to the selected image and does not measure depth or map a room.
+
 ### V2.5 · Outfits and studio
 
 Rebuild the local GLB with the command below before packaging. In **动作**, switch between 原装, 绒帽 and 耳机. Toggle 迷你工作室 independently to add a platform, plant and coding desk. Headwear follows the head. The room stays grounded during jumps. Choices are stored on the headset.

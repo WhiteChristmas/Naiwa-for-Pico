@@ -1,6 +1,11 @@
 package com.example.picospatialdemo.pa7f3c912
 
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.util.Base64
+import java.io.ByteArrayOutputStream
+import com.example.picospatialdemo.pa7f3c912.ui.voice.components.decodePicture
 import org.json.JSONObject
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -18,6 +23,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MotionSmokeTest {
+    @Test fun pictureIsResizedAndEncodedLocally() {
+        val bitmap = Bitmap.createBitmap(2048, 1024, Bitmap.Config.ARGB_8888)
+        val buffer = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, buffer)
+        val picture = decodePicture(ImageDecoder.createSource(ByteBuffer.wrap(buffer.toByteArray())))
+        assertEquals(1024, picture.bitmap.width)
+        assertEquals(512, picture.bitmap.height)
+        assertTrue(picture.summary.contains("偏暗"))
+        val bytes = Base64.decode(picture.jpeg, Base64.NO_WRAP)
+        assertEquals(0xff, bytes[0].toInt() and 255)
+        assertEquals(0xd8, bytes[1].toInt() and 255)
+        assertEquals(0xd9, bytes.last().toInt() and 255)
+    }
+
     @Test fun checkPackagedTimings() {
         val assets = InstrumentationRegistry.getInstrumentation().targetContext.assets
         val model = assets.open("naiwa-animated.glb").use { it.readBytes() }

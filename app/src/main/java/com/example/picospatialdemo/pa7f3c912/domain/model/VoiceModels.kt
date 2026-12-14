@@ -48,7 +48,7 @@ sealed interface VoiceBridgeEvent {
 
     data class Pet(val mood: PetMood, val action: String? = null) : VoiceBridgeEvent
 
-    data class AgentReady(val audioInput: Boolean) : VoiceBridgeEvent
+    data class AgentReady(val audioInput: Boolean, val visionModel: String = "") : VoiceBridgeEvent
 
     data class Transcript(val role: SpeakerRole, val text: String) : VoiceBridgeEvent
 

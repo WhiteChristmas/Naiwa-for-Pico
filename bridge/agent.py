@@ -1,5 +1,6 @@
 """One local orchestration session per headset, independent of Live sessions."""
 import asyncio
+import base64
 import json
 import os
 from contextlib import aclosing
@@ -205,6 +206,44 @@ class AgentSession:
             if self.started:
                 await self.mood("working" if self.tasks else "idle")
 
+    async def inspect_image(self, data):
+        if not self.brain:
+            await self.emit("transcript", role="system", text="当前连接未配置视觉模型。")
+            return
+        raw = data.get("jpeg")
+        question = data.get("question")
+        try:
+            if not isinstance(raw, str) or len(raw) > 1_400_000:
+                raise ValueError()
+            if not isinstance(question, str) or not 1 <= len(question.strip()) <= 500:
+                raise ValueError()
+            jpeg = base64.b64decode(raw, validate=True)
+            if not jpeg.startswith(b"\xff\xd8\xff") or not jpeg.endswith(b"\xff\xd9"):
+                raise ValueError()
+        except ValueError:
+            await self.emit("transcript", role="system", text="图片或问题无效，请重新选择。")
+            return
+        await self.emit("transcript", role="user", text="图片提问 · " + question)
+        await self.mood("thinking")
+        try:
+            answer = await self.brain.describe(jpeg, question)
+            if not answer:
+                raise ValueError()
+            await self.emit("transcript", role="agent", text=answer)
+            # Keep spoken descriptions on the PC, even with cloud TTS configured.
+            try:
+                async with aclosing(synthesize_ahead(self.speaker, answer, True)) as stream:
+                    async for pcm in stream:
+                        await self.mood("speaking")
+                        await play_reply(pcm, self.ws.send)
+            except Exception:
+                await self.emit("transcript", role="system", text="已显示图片分析，暂时无法朗读。")
+        except Exception:
+            await self.emit("transcript", role="system", text="图片分析失败，请检查模型是否支持图片输入。")
+        finally:
+            if self.started:
+                await self.mood("working" if self.tasks else "idle")
+
     async def handle_client_messages(self):
         stopped = False
         try:
@@ -237,7 +276,8 @@ class AgentSession:
                             self.endpoint = Endpoint()
                         except Exception as exc:
                             print(f"VAD unavailable ({type(exc).__name__})", flush=True)
-                    await self.emit("status", state="connected", detail="本地助手已连接", audio_input=bool(self.endpoint))
+                    await self.emit("status", state="connected", detail="本地助手已连接", audio_input=bool(self.endpoint),
+                                    vision_model=self.brain.model if self.brain else "")
                     await self.jobs.resume(self, data.get("resume_tasks", []))
                     if self.memory is not None:
                         reminder = await asyncio.to_thread(self.memory.take_reminder)
@@ -264,6 +304,10 @@ class AgentSession:
                         self.endpoint.vad.reset()
                     if self.muted and (not self.turn or self.turn.done()):
                         await self.mood("idle")
+                elif kind == "image" and self.started:
+                    await self.reset_wake()
+                    await self.interrupt()
+                    self.turn = asyncio.create_task(self.inspect_image(data))
                 elif kind == "text" and self.started:
                     text = str(data.get("text") or "").strip()
                     if text:

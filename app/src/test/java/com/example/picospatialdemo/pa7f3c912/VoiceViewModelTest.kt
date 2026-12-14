@@ -16,6 +16,7 @@ import com.example.picospatialdemo.pa7f3c912.ui.voice.VoiceViewModel
 import com.example.picospatialdemo.pa7f3c912.domain.model.PetMood
 import com.example.picospatialdemo.pa7f3c912.ui.voice.components.Act
 import com.example.picospatialdemo.pa7f3c912.ui.voice.components.StageOffset
+import com.example.picospatialdemo.pa7f3c912.ui.voice.components.lightSummary
 import com.example.picospatialdemo.pa7f3c912.ui.voice.components.petAct
 import com.example.picospatialdemo.pa7f3c912.ui.voice.components.poseAt
 import kotlinx.coroutines.Dispatchers
@@ -231,6 +232,36 @@ class VoiceViewModelTest {
         assertTrue(viewModel.uiState.value.isPanelOpen)
         viewModel.onEvent(Event.PanelVisibilityChanged(false))
         assertFalse(viewModel.uiState.value.isPanelOpen)
+    }
+
+    @Test
+    fun imageSendRequiresCurrentDestinationAndDoesNotClearDraft() = runTest {
+        runCurrent()
+        val host = viewModel.uiState.value.serverAddress
+        viewModel.onEvent(Event.DraftTextChanged("保留"))
+        assertFalse(viewModel.sendImage("问题", "jpeg", "vision", host))
+        fakeRepo.emit(VoiceBridgeEvent.AgentReady(false, "vision"))
+        fakeRepo.emit(VoiceBridgeEvent.Status(ConnectionPhase.CONNECTED, "OK"))
+        runCurrent()
+        assertFalse(viewModel.sendImage("问题", "jpeg", "changed", host))
+        assertFalse(viewModel.sendImage("问题", "jpeg", "vision", "other"))
+        assertFalse(viewModel.sendImage("问题", "a".repeat(1400001), "vision", host))
+        assertEquals(0, fakeRepo.images)
+        assertTrue(viewModel.sendImage("问题", "jpeg", "vision", host))
+        assertEquals("保留", viewModel.uiState.value.draftText)
+        fakeRepo.emit(VoiceBridgeEvent.Status(ConnectionPhase.ERROR, "offline"))
+        runCurrent()
+        assertFalse(viewModel.sendImage("问题", "jpeg", "vision", host))
+        assertEquals(1, fakeRepo.images)
+    }
+
+    @Test
+    fun visualSummaryTracksLightPosition() {
+        assertTrue(lightSummary(intArrayOf(0,0,-1), 3).contains("右侧"))
+        assertTrue(lightSummary(intArrayOf(0,-1,0), 3).contains("中间"))
+        assertTrue(lightSummary(intArrayOf(-1,0,0), 3).contains("左侧"))
+        assertTrue(lightSummary(IntArray(12), 3).contains("偏暗"))
+        assertTrue(lightSummary(IntArray(12) { -1 }, 3).contains("明亮"))
     }
 
     @Test
@@ -476,6 +507,11 @@ private class FakeVoiceAgentRepository : VoiceAgentRepository {
 
     var lastConnectedAddress: String? = null
     var sentText: String? = null
+    var images = 0
+    override fun sendImage(question: String, jpeg: String): Boolean {
+        images++
+        return true
+    }
     var lastMuted: Boolean? = null
 
     suspend fun emit(event: VoiceBridgeEvent) {
