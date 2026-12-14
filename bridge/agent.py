@@ -3,6 +3,7 @@ import asyncio
 import base64
 import json
 import os
+import re
 from contextlib import aclosing
 import time
 import uuid
@@ -14,6 +15,29 @@ from commands import (
 from jobs import CodexJobs
 from speech import Endpoint, play_reply
 from voice_turns import WakeGate, synthesize_ahead
+
+
+# Only check model output. Never transform user requests or tool arguments.
+TASK_CLAIM = re.compile(
+    r"^(?:好[的嘞呀啊]?|收到|没问题|嗯|行)?[，,！!。\s~～]*(?:"
+    r"我(?:这就|马上|现在就|立刻|已经)?(?:去|来|帮你|给你|开始)(?:帮你|给你|去)?(?:做|处理|执行|跑|打开|修改|改好|启动|搞定|安排|查一下)"
+    r"|(?:我)?(?:已经|已)(?:帮你|给你)?(?:完成|处理好|提交|启动|执行|打开|搞定|修改)"
+    r"|(?:我)?(?:这就|马上|立刻)(?:去)?(?:做|执行|处理|启动)|任务已(?:启动|完成|提交))"
+)
+
+
+def final_reply(reply, outcomes):
+    reply = re.sub(r"<think>.*?(?:</think>|$)", "", reply or "", flags=re.S | re.I).strip()
+    reply = re.sub(r"^(?:台词|最终答复)[：:]\s*", "", reply)
+    if not outcomes:
+        if TASK_CLAIM.match(reply):
+            return "这次没有启动电脑任务。请告诉我要操作的文件或程序，以及具体要做什么。"
+        return reply
+    if outcomes[-1] == "error":
+        return "电脑任务执行失败，错误信息在任务详情里。"
+    if not reply or re.match(r"^(?:好[的嘞]?[，！。 ]*)?我(?:这就|马上|现在就|去做)", reply):
+        return "电脑任务已执行，结果在任务详情里。"
+    return reply
 
 
 class AgentSession:
@@ -170,7 +194,23 @@ class AgentSession:
                 reply = "当前仅支持本地指令。" + HELP
             elif not local:
                 facts = await asyncio.to_thread(self.memory.model_facts)
-                reply = await self.brain.answer(self.history, text, facts, self.run_tool)
+                outcomes = []
+
+                async def execute_turn(name, args):
+                    result = await self.run_tool(name, args)
+                    if name != "local_time":
+                        failed = "error" in result or result.get("exit_code", 0) != 0
+                        outcomes.append("error" if failed else "done")
+                    return result
+
+                try:
+                    reply = await self.brain.answer(self.history, text, facts, execute_turn)
+                except Exception:
+                    if not outcomes:
+                        raise
+                    # A failed model follow-up must not replay an executed command.
+                    reply = ""
+                reply = final_reply(reply, outcomes)
                 if not reply:
                     raise ValueError("Empty model response")
                 self.history.extend([("user", text), ("assistant", reply)])

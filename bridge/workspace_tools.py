@@ -330,7 +330,7 @@ async def execute_tool(
                 [codex, "exec", "--json", "--sandbox", "workspace-write", "-"],
                 workspace,
                 180,
-                prompt[:80],
+                "Codex",
                 on_progress=on_progress,
                 codex_prompt=prompt,
             )

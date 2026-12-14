@@ -86,7 +86,7 @@ class BridgeHelpersTest(unittest.TestCase):
             asyncio.run(workspace_tools.execute_tool("run_codex_task", {"prompt": "修复测试"}, self.workspace))
             run.assert_awaited_once_with(
                 ["codex.exe", "exec", "--json", "--sandbox", "workspace-write", "-"],
-                self.workspace, 180, "修复测试", on_progress=None, codex_prompt="修复测试",
+                self.workspace, 180, "Codex", on_progress=None, codex_prompt="修复测试",
             )
 
     def test_codex_jsonl_and_utf8_stdin(self) -> None:

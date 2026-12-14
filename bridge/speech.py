@@ -160,24 +160,13 @@ class Speaker:
         emphatic = SIGNATURE in text
         spoken = text
         tone = voice_tone(text)
-        direction = (
-            "用圆润厚实、带点鼻音的卡通小胖蛙男声说普通话。憨憨的，像一本正经地逗人笑。"
-            "开头两个字弹得短促，重音稍夸张，尾音突然往上挑。正经报任务结果时放稳语速。"
-            "只念下面的台词，不念说明，不加音乐。"
-        )
-        if tone < 1:
-            direction += "安慰对方时轻声、稍慢，尾音放柔。"
-        elif tone > 1:
-            direction += "像刚收到好消息一样，轻快、雀跃。"
-        if emphatic:
-            direction += "前两个嘎短促有弹性，滴字挑高，辣字重读，最后的虾拖长一点，像在得意地喊口号。"
         if not local and self.provider == "gemini" and self.client:
             try:
                 voice = types.PrebuiltVoiceConfig(voice_name=os.getenv("NAIWA_VOICE", "").strip() or "Puck")
                 async with asyncio.timeout(12):
                     result = await self.client.aio.models.generate_content(
                         model=os.getenv("NAIWA_TTS_MODEL", "gemini-3.8-flash-tts"),
-                        contents=direction + "\n台词：" + spoken,
+                        contents=spoken,
                         config=types.GenerateContentConfig(
                             response_modalities=["AUDIO"],
                             speech_config=types.SpeechConfig(voice_config=types.VoiceConfig(prebuilt_voice_config=voice)),

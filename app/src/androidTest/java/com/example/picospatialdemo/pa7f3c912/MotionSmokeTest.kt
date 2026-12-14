@@ -39,6 +39,9 @@ class MotionSmokeTest {
 
     @Test fun checkPackagedTimings() {
         val assets = InstrumentationRegistry.getInstrumentation().targetContext.assets
+        for (id in 1..5) {
+            assets.open("naiwa-animated-$id.glb").use { check(it.available() > 0) }
+        }
         val model = assets.open("naiwa-animated.glb").use { it.readBytes() }
         val length = ByteBuffer.wrap(model).order(ByteOrder.LITTLE_ENDIAN).getInt(12)
         val gltf = JSONObject(String(model, 20, length, Charsets.UTF_8))
@@ -49,7 +52,7 @@ class MotionSmokeTest {
             val times = clip.getJSONArray("samplers").getJSONObject(0).getInt("input")
             clip.getString("name") to accessors.getJSONObject(times).getJSONArray("max").getDouble(0)
         }
-        assertEquals(PetMove.entries.map { it.name }.toSet() + setOf("idle", "jawLevel", "decor"), durations.keys)
+        assertEquals(PetMove.entries.map { it.name }.toSet() + setOf("idle", "jawLevel"), durations.keys)
         for (move in PetMove.entries) {
             assertEquals(move.name, move.ms.toDouble(), durations.getValue(move.name) * 1000, .1)
         }

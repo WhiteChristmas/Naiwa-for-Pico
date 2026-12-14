@@ -283,11 +283,40 @@ class AgentTest(unittest.IsolatedAsyncioTestCase):
         self.speaker.synthesize.assert_awaited_once()
         self.brain.answer.assert_not_awaited()
 
+    async def test_tts_only_gets_the_line(self):
+        client = AsyncMock()
+        speaker = Speaker(client)
+        speaker.provider = "gemini"
+        client.aio.models.generate_content.side_effect = ValueError()
+        with patch("speech.windows_speech", AsyncMock(return_value=b"ab")):
+            await speaker.synthesize("今天很开心。")
+        self.assertEqual("今天很开心。", client.aio.models.generate_content.await_args.kwargs["contents"])
+
+    async def test_empty_promise(self):
+        self.brain.answer.return_value = "<think>内部推理</think>台词：好的，我这就去做！"
+        await self.agent.respond("帮我检查项目")
+        self.assertIn("没有启动", self.agent.history[-1][1])
+        self.assertNotIn("内部推理", self.agent.history[-1][1])
+
+    async def test_tool_outcome_survives_bad_followup(self):
+        async def call(history, text, facts, execute):
+            result = await execute("run_codex_task", {"prompt": "检查项目"})
+            if result["exit_code"]:
+                return "我已经完成了"
+            raise TimeoutError()
+
+        self.brain.answer.side_effect = call
+        for code, expected in [(0, "已执行"), (1, "执行失败")]:
+            self.agent.execute = AsyncMock(return_value={"exit_code": code, "stdout": "test"})
+            await self.agent.respond("帮我检查项目")
+            self.agent.execute.assert_awaited_once()
+            self.assertIn(expected, self.agent.history[-1][1])
+
     async def test_tts_failure_keeps_text(self):
-        self.brain.answer.return_value = "已完成"
+        self.brain.answer.return_value = "收到啦"
         self.speaker.synthesize.side_effect = RuntimeError()
         await self.agent.respond("测试")
-        self.assertIn("已完成", [m.get("text") for m in self.messages()])
+        self.assertIn("收到啦", [m.get("text") for m in self.messages()])
         self.assertEqual("idle", self.messages()[-1]["state"])
 
     async def test_local_tts_bypasses_cloud(self):

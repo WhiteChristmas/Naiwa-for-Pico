@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -156,6 +157,14 @@ fun VoicePanelScreen(
             )
         }
         WorkspaceBar(state, tab, { tab = it }, dispatch)
+        if (tab == 0 && state.taskNotice.isNotBlank()) {
+            Text(
+                text = "${state.taskNotice}   ·   查看任务详情 ›",
+                modifier = Modifier.fillMaxWidth().clickable { tab = 1 }.padding(8.dp),
+                style = PicoTheme.typography.labelMedium,
+                color = colors.interaction,
+            )
+        }
         if (tab == 3) {
             SpacePanel(state, Modifier.weight(1f)) { question, jpeg ->
                 viewModel.sendImage(question, jpeg, state.visionModel, state.serverAddress).also {

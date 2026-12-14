@@ -85,8 +85,10 @@ fun MascotStage(
     }
     val assets = LocalContext.current.assets
     val files = remember(assets) { assets.list("").orEmpty().toSet() }
-    var rigFailed by remember { mutableStateOf(false) }
+    val variant = "naiwa-animated-${state.outfit.frame.toInt()}.glb"
+    var rigFailed by remember(variant) { mutableStateOf(false) }
     val avatar = when {
+        !rigFailed && variant in files -> variant
         !rigFailed && RIG in files -> RIG
         "naiwa-refined.glb" in files -> "naiwa-refined.glb"
         else -> "naiwa.glb"
@@ -248,11 +250,12 @@ private fun MascotModelViewport(
     onTap: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val isRig = avatar.startsWith("naiwa-animated")
     val act = petAct(state.mood, state.liveSubtitle, clip)
     var pose by remember { mutableStateOf(Pose()) }
     LaunchedEffect(act, avatar) {
         // The rig owns its motion. Keep the old stage transforms for unrigged assets.
-        if (avatar == RIG) return@LaunchedEffect
+        if (isRig) return@LaunchedEffect
         val initial = pose
         val start = withFrameNanos { it }
         var previous = -32L
@@ -269,52 +272,54 @@ private fun MascotModelViewport(
         modifier = modifier.stageInteraction(
             label = if (state.preview == null) "${state.characterName}表演" else "停止表演",
             canTap = canPerform,
-            canReact = avatar == RIG && state.canPreview && state.preview == null && clip == null,
+            canReact = isRig && state.canPreview && state.preview == null && clip == null,
             allowHover = state.idleStyle != IdleStyle.QUIET,
             onTap = onTap, onReact = onReact,
         ),
         contentAlignment = Alignment.Center,
     ) {
-        SpatialModelView(
-            modifier = Modifier
-                .rotate3D(pose.roll, RotationAxis3D(0f, 0f, 1f))
-                .rotate3D(pose.pitch, RotationAxis3D(1f, 0f, 0f))
-                .rotate3D((when (avatar) {
-                    RIG -> 22.58f
-                    "naiwa-refined.glb" -> 73f
-                    else -> 50f
-                }) + pose.yaw, RotationAxis3D(0f, 1f, 0f))
-                .size(320.dp)
-                .depth(240.dp)
-                .graphicsLayer {
-                    translationX = pose.side.dp.toPx()
-                    translationY = -pose.lift.dp.toPx()
-                    scaleX = pose.scale
-                    scaleY = pose.scale
-                },
-            source = Source.assets(avatar),
-            resizability = Resizability.FitInside,
-        ) { modelState ->
-            when (modelState) {
-                is ModelLoadingState.Loading -> CircularProgressIndicator()
-                is ModelLoadingState.Error -> if (avatar == RIG) {
-                    LaunchedEffect(Unit) {
-                        android.util.Log.w("NaiwaRig", "Load failed: ${modelState.reason}")
-                        onRigError()
-                    }
-                } else Text(
-                    text = "模型加载失败 ${modelState.reason}",
-                    style = PicoTheme.typography.bodySmall,
-                    color = PicoTheme.colorScheme.error,
-                )
+        androidx.compose.runtime.key(avatar) {
+            SpatialModelView(
+                modifier = Modifier
+                    .rotate3D(pose.roll, RotationAxis3D(0f, 0f, 1f))
+                    .rotate3D(pose.pitch, RotationAxis3D(1f, 0f, 0f))
+                    .rotate3D((when {
+                        isRig -> 22.58f
+                        avatar == "naiwa-refined.glb" -> 73f
+                        else -> 50f
+                    }) + pose.yaw, RotationAxis3D(0f, 1f, 0f))
+                    .size(320.dp)
+                    .depth(240.dp)
+                    .graphicsLayer {
+                        translationX = pose.side.dp.toPx()
+                        translationY = -pose.lift.dp.toPx()
+                        scaleX = pose.scale
+                        scaleY = pose.scale
+                    },
+                source = Source.assets(avatar),
+                resizability = Resizability.FitInside,
+            ) { modelState ->
+                when (modelState) {
+                    is ModelLoadingState.Loading -> CircularProgressIndicator()
+                    is ModelLoadingState.Error -> if (isRig) {
+                        LaunchedEffect(Unit) {
+                            android.util.Log.w("NaiwaRig", "Load failed: ${modelState.reason}")
+                            onRigError()
+                        }
+                    } else Text(
+                        text = "模型加载失败 ${modelState.reason}",
+                        style = PicoTheme.typography.bodySmall,
+                        color = PicoTheme.colorScheme.error,
+                    )
 
-                is ModelLoadingState.Success -> {
-                    Model(model = modelState.model)
-                    if (avatar == RIG) {
-                        WearOutfit(modelState.model, state.outfit.frame)
-                        PlayPet(modelState.model, act, state.preview?.move?.name ?: state.action,
-                            state.preview?.serial ?: state.actionSerial, state.idleStyle,
-                            state.feeling, state.reactionId, speechLevel, onRigError)
+                    is ModelLoadingState.Success -> {
+                        Model(model = modelState.model)
+                        if (isRig) {
+                            LaunchedEffect(modelState.model) { android.util.Log.i("NaiwaRig", "Loaded $avatar") }
+                            PlayPet(modelState.model, act, state.preview?.move?.name ?: state.action,
+                                state.preview?.serial ?: state.actionSerial, state.idleStyle,
+                                state.feeling, state.reactionId, speechLevel, onRigError)
+                        }
                     }
                 }
             }
@@ -422,6 +427,7 @@ private fun resolveMascotSubtitle(state: VoiceUiState, laughing: Boolean): Strin
     state.preview?.isBreak == true -> "一起伸个懒腰，休息一下吧。"
     state.preview != null -> "${state.preview.move.label}  ·  ${state.preview.number} / ${state.preview.total}"
     laughing -> "哈哈哈哈~"
+    state.taskNotice.isNotBlank() && state.mood !in listOf(PetMood.LISTENING, PetMood.SPEAKING) -> state.taskNotice
     state.liveSubtitle.isNotBlank() -> state.liveSubtitle
     state.phase == ConnectionPhase.ERROR || state.phase == ConnectionPhase.VOICE_ERROR -> state.statusDetail
     state.phase == ConnectionPhase.CONNECTING -> state.statusDetail

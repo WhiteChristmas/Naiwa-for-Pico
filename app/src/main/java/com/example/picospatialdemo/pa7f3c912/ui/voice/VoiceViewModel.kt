@@ -30,6 +30,7 @@ class VoiceViewModel(
     private var nextMessageId = 1L
 
     private var connectionRequested = false
+    private var noticeExpiry: Job? = null
     private var reconnect: Job? = null
     private var attempts = 0
 
@@ -205,7 +206,7 @@ class VoiceViewModel(
             Event.ClearFeedClicked -> {
                 feel(Feeling.CALM)
                 _uiState.update {
-                    it.copy(transcripts = emptyList(), toolActivities = emptyList(), liveSubtitle = "")
+                    it.copy(transcripts = emptyList(), toolActivities = emptyList(), taskNotice = "", liveSubtitle = "")
                 }
             }
         }
@@ -255,6 +256,8 @@ class VoiceViewModel(
                         mood = if (event.agentBusy) PetMood.THINKING else PetMood.IDLE,
                         action = null,
                         agentBusy = event.agentBusy,
+                        taskNotice = if (event.phase == ConnectionPhase.DISCONNECTED ||
+                            event.phase == ConnectionPhase.ERROR) "" else it.taskNotice,
                         toolActivities = if (event.phase == ConnectionPhase.DISCONNECTED ||
                             event.phase == ConnectionPhase.ERROR
                         ) {
@@ -341,7 +344,23 @@ class VoiceViewModel(
                         )
                         (state.toolActivities + entry).takeLast(30)
                     }
-                    state.copy(toolActivities = updated)
+                    val label = if (event.name == "run_codex_task") "Codex" else "电脑任务"
+                    val elapsed = Regex("""^\[\d+(?:\.\d+)?s]""").find(event.summary)?.value.orEmpty()
+                    val notice = when (event.status) {
+                        "running" -> "$label 正在执行 $elapsed".trim()
+                        "done" -> "$label 已完成 $elapsed".trim()
+                        "error" -> "$label 执行失败，请查看任务详情"
+                        else -> ""
+                    }
+                    state.copy(toolActivities = updated, taskNotice = notice)
+                }
+                noticeExpiry?.cancel()
+                if (event.status != "running") noticeExpiry = viewModelScope.launch {
+                    delay(10_000)
+                    _uiState.update { state ->
+                        val count = state.toolActivities.count { it.status == "running" }
+                        state.copy(taskNotice = if (count > 0) "还有 $count 个任务正在执行" else "")
+                    }
                 }
             }
         }

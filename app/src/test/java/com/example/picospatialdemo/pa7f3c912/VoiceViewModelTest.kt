@@ -338,9 +338,11 @@ class VoiceViewModelTest {
         val done = VoiceBridgeEvent.ToolUpdate("run_codex_task", "done", "ok", "a")
         fakeRepo.emit(done)
         runCurrent()
+        assertEquals("Codex 已完成", viewModel.uiState.value.taskNotice)
         val id = viewModel.uiState.value.reactionId
         fakeRepo.emit(done)
         advanceTimeBy(31000)
+        assertEquals("", viewModel.uiState.value.taskNotice)
         assertEquals(id, viewModel.uiState.value.reactionId)
         assertEquals(Feeling.RELIEVED, viewModel.uiState.value.feeling)
         advanceUntilIdle()

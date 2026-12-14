@@ -44,7 +44,7 @@ bridge/__pycache__/
 # Downloaded 3D character asset (keep local, do not redistribute to public Git)
 app/src/main/assets/gemini_avatar.glb
 app/src/main/assets/naiwa-refined.glb
-app/src/main/assets/naiwa-animated.glb
+app/src/main/assets/naiwa-animated*.glb
 app/src/main/assets/nailong-laugh.mp3
 
 # >>> pico-cli managed: do not edit >>>

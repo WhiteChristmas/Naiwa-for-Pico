@@ -38,6 +38,7 @@ data class VoiceUiState(
     val liveSubtitle: String = "",
     val isPanelOpen: Boolean = false,
     val transcripts: List<TranscriptMessage> = emptyList(),
+    val taskNotice: String = "",
     val toolActivities: List<ToolActivity> = emptyList(),
 ) {
     val canPreview: Boolean get() = mood == PetMood.IDLE && !agentBusy

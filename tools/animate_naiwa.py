@@ -13,7 +13,16 @@ from naiwa_limbs import SHOULDER, arms, limbs, normals, torso
 
 ASSETS = Path(__file__).resolve().parents[1] / "app/src/main/assets"
 SOURCE = ASSETS / "naiwa-refined.glb"
-TARGET = ASSETS / "naiwa-animated.glb"
+import subprocess
+import sys
+
+# Bake visible geometry so the headset never needs to seek a paused animation.
+if len(sys.argv) == 1:
+    for outfit in range(6):
+        subprocess.run([sys.executable, __file__, str(outfit)], check=True)
+    sys.exit(0)
+variant = int(sys.argv[1])
+TARGET = ASSETS / ("naiwa-animated.glb" if not variant else f"naiwa-animated-{variant}.glb")
 with SOURCE.open("rb") as src:
     assert src.read(4) == b"glTF"
     src.seek(12)
@@ -77,10 +86,7 @@ def smooth(x, lo, hi):
     return t*t*(3-2*t)
 
 
-accessories = ("cap", "cans", "room")
-for accessory in accessories:
-    bone(accessory, "hips" if accessory == "room" else "head", 0, 0 if accessory == "room" else 4.7, 0)
-    nodes[index[accessory]]["scale"] = [.0001]*3
+bone("room", "hips", 0, 0, 0)
 
 
 def bind(mesh, prim):
@@ -147,8 +153,10 @@ for side, sign in (("L",-1),("R",1)):
         bind(part+"."+side, prim)
         prims.append(prim)
 for group, (xyz, faces, color) in props():
+    if group not in (("", "cap", "cans")[variant % 3], "room" if variant >= 3 else ""):
+        continue
     prim = geometry(xyz, normals(xyz, faces), np.tile(color, (len(xyz), 1)), faces)
-    bind(group + ".", prim)
+    bind("room." if group == "room" else "head.", prim)
     prims.append(prim)
 inv = np.tile(np.eye(4), (len(nodes), 1, 1))
 inv[:, 3, :3] = -np.array(list(pivots.values()))
@@ -411,7 +419,7 @@ for name, duration in durations.items():
     for joint in index:
         for path, kind, default in (("rotation","VEC4",[0,0,0,1]),("translation","VEC3",nodes[index[joint]]["translation"]),
                                     ("scale","VEC3",[1,1,1])):
-            if joint in accessories and (joint != "room" or path != "translation"):
+            if joint == "room" and path != "translation":
                 continue
             if path == "rotation" and joint.startswith(("hips","jaw","eye","pupil","belly")):
                 continue
@@ -442,19 +450,6 @@ for path, neutral, opened in (("translation", base, base + [0, -.012, .014]),
     mouth["channels"].append(dict(sampler=len(mouth["samplers"]), target=dict(node=jaw, path=path)))
     mouth["samplers"].append(dict(input=time_id, output=out, interpolation="LINEAR"))
 g["animations"].append(mouth)
-
-# Dedicated paused layer. Indices 0..2 choose the outfit, 3..5 add the room.
-decor = dict(name="decor", channels=[], samplers=[])
-time_id = add(list(range(7)), "SCALAR", bounds=True)
-for item, name in enumerate(accessories):
-    scales = []
-    for key in range(7):
-        enabled = 3 <= key < 6 if name == "room" else key % 3 == item + 1
-        scales.append([1. if enabled else .0001]*3)
-    decor["channels"].append(dict(sampler=item, target=dict(node=index[name], path="scale")))
-    decor["samplers"].append(dict(input=time_id, output=add(scales, "VEC3"), interpolation="STEP"))
-g["animations"].append(decor)
-
 
 def combine():
     arrays = {k: [] for k in ("POSITION","NORMAL","COLOR_0","JOINTS_0","WEIGHTS_0")}
@@ -527,4 +522,4 @@ data.extend(bytes(-len(data)%4))
 result = struct.pack("<4sIIII", b"glTF", 2, 28+len(header)+len(data), len(header), 0x4E4F534A)
 # GLB has a 12-byte file header, followed by two 8-byte chunk headers.
 TARGET.write_bytes(result+header+struct.pack("<I4s",len(data),b"BIN\0")+data)
-print(f"{TARGET.name}: {len(index)} joints, {len(durations)} actions + jaw and decor layers, {TARGET.stat().st_size} bytes")
+print(f"{TARGET.name}: {len(index)} joints, {len(durations)} actions + jaw layer, {TARGET.stat().st_size} bytes")
