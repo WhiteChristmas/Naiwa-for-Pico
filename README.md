@@ -43,6 +43,10 @@ For coding tasks, install [Codex CLI](https://developers.openai.com/codex/nonint
 
 ## Default character · 奶蛙 (Naiwa)
 
+### V2.5 · Outfits and studio
+
+Rebuild the local GLB with the command below before packaging. In **动作**, switch between 原装, 绒帽 and 耳机. Toggle 迷你工作室 independently to add a platform, plant and coding desk. Headwear follows the head. The room stays grounded during jumps. Choices are stored on the headset.
+
 ### V2.4 · Memory controls and optional reminders
 
 In local or agent mode, “暂停记忆” stops adding stored facts to subsequent model requests for this workspace. “查看记忆” still shows local notes. “恢复记忆” enables sharing again and “记忆状态” reports the setting. This cannot retract previous model requests. Clearing memory also clears the pending reminder, preserving your sharing preference.
@@ -75,7 +79,7 @@ Listening, explicit gestures and speech take priority. While speaking, a single 
 
 ### Animated model
 
-With `app/src/main/assets/naiwa-refined.glb` present, run `uv run --project bridge python tools/animate_naiwa.py` at the repository root before assembling the APK. This generates the local-only `naiwa-animated.glb` with 19 joints, 41 body animations and a separate jaw track. The generator replaces the fused arm and torso band with a continuous belly and independently moving upper arms, forearms and hands. The app prefers this file and falls back to the existing static assets if loading or playback fails. Keep the source model's usage terms when sharing any build.
+With `app/src/main/assets/naiwa-refined.glb` present, run `uv run --project bridge python tools/animate_naiwa.py` at the repository root before assembling the APK. This generates the local-only `naiwa-animated.glb` with 22 joints, 41 body animations and separate jaw and decor tracks. The generator replaces the fused arm and torso band with a continuous belly and independently moving upper arms, forearms and hands. The app prefers this file and falls back to the existing static assets if loading or playback fails. Keep the source model's usage terms when sharing any build.
 
 Open **动作** to play any of the 40 non-idle clips offline. **编排** adds moves to a saved sequence of up to 12 steps. Remove a step with ×, clear the list and tap **示例** to restore the example, or turn on **循环** before playback. Tap the mascot or **停止** to end the preview. Live speech takes priority. The offline 嘎嘎 button plays the bundled signature when the microphone is inactive.
 

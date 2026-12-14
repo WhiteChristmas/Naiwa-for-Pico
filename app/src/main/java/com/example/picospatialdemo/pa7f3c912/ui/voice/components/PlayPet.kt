@@ -18,6 +18,35 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 
+@Composable
+internal fun WearOutfit(model: LoadedModel, frame: Float) {
+    val selection = rememberUpdatedState(frame)
+    LaunchedEffect(model) {
+        try {
+            val player = model.animationPlayer ?: return@LaunchedEffect
+            val resource = player.getAnimationResources().find { it.getName() == "decor" }
+                ?: return@LaunchedEffect
+            val layer = player.playAnimation(resource, AnimationPlayConfig(
+                transitionDuration = 0f, blendLayer = 2, blendWeight = 1f,
+            )) ?: return@LaunchedEffect
+            try {
+                check(layer.valid)
+                layer.pause()
+                androidx.compose.runtime.snapshotFlow { selection.value }.collect {
+                    layer.setTime(it)
+                    Log.i("NaiwaRig", "Outfit frame $it")
+                }
+            } finally {
+                layer.close()
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (failure: Exception) {
+            Log.w("NaiwaRig", "Outfit layer unavailable", failure)
+        }
+    }
+}
+
 internal const val RIG = "naiwa-animated.glb"
 
 @Composable
@@ -54,7 +83,7 @@ internal fun PlayPet(model: LoadedModel, act: Act, action: String?, step: Long, 
             val sequence = when {
                 act == Act.TALK -> listOf(PetMove.talk, PetMove.chat, PetMove.explain)
                     .filter { it.name in clips }.map { it.name to it.ms }.ifEmpty { listOf("idle" to 7200L) }
-                action != null && action != "jawLevel" && action in clips -> listOf(action to 0L)
+                action != null && action != "jawLevel" && action != "decor" && action in clips -> listOf(action to 0L)
                 act == Act.IDLE -> null
                 else -> listOf(act.name.lowercase() to 0L)
             }

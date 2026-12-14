@@ -89,6 +89,7 @@ class VoiceViewModel(
         if (event == Event.StartListeningClicked || event == Event.DisconnectClicked ||
             event == Event.SendTextClicked || event == Event.PlaySignature) stopMoves()
         when (event) {
+            is Event.ChangeOutfit -> _uiState.update { it.copy(outfit = event.outfit) }
             is Event.BreakReminders -> {
                 if (!event.enabled && _uiState.value.preview?.isBreak == true) stopMoves()
                 _uiState.update { it.copy(breakReminders = event.enabled) }

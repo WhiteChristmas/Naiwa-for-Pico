@@ -5,7 +5,16 @@ import com.example.picospatialdemo.pa7f3c912.domain.model.PetMood
 import com.example.picospatialdemo.pa7f3c912.domain.model.ToolActivity
 import com.example.picospatialdemo.pa7f3c912.domain.model.TranscriptMessage
 
+enum class Headwear(val title: String, val frame: Int) {
+    NONE("原装", 0), CAP("绒帽", 1), PHONES("耳机", 2)
+}
+
+data class Outfit(val headwear: Headwear = Headwear.NONE, val studio: Boolean = false) {
+    val frame: Float get() = headwear.frame + if (studio) 3f else 0f
+}
+
 data class VoiceUiState(
+    val outfit: Outfit = Outfit(),
     val characterName: String = DEFAULT_CHARACTER,
     val serverAddress: String = DEFAULT_BRIDGE_ADDRESS,
     val phase: ConnectionPhase = ConnectionPhase.DISCONNECTED,
@@ -61,6 +70,7 @@ sealed interface Event {
     data class DraftTextChanged(val value: String) : Event
 
     data object SendTextClicked : Event
+    data class ChangeOutfit(val outfit: Outfit) : Event
     data class BreakReminders(val enabled: Boolean) : Event
     data object BreakDue : Event
     data class ChangeIdleStyle(val style: IdleStyle) : Event

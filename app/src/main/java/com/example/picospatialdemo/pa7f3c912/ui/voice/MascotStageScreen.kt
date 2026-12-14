@@ -49,6 +49,11 @@ fun MascotStageScreen(
     }
 
     LaunchedEffect(Unit) {
+        val headwear = preferences.getString("headwear", null)
+        viewModel.onEvent(Event.ChangeOutfit(Outfit(
+            Headwear.entries.find { it.name == headwear } ?: Headwear.NONE,
+            preferences.getBoolean("studio", false),
+        )))
         viewModel.onEvent(Event.BreakReminders(preferences.getBoolean("breakReminders", false)))
         val savedStyle = preferences.getString("idleStyle", null)
         IdleStyle.entries.find { it.name == savedStyle }?.let { viewModel.onEvent(Event.ChangeIdleStyle(it)) }

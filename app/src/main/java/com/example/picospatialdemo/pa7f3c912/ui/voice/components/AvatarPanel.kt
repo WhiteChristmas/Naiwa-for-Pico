@@ -302,6 +302,7 @@ private fun MascotModelViewport(
                 is ModelLoadingState.Success -> {
                     Model(model = modelState.model)
                     if (avatar == RIG) {
+                        WearOutfit(modelState.model, state.outfit.frame)
                         PlayPet(modelState.model, act, state.preview?.move?.name ?: state.action,
                             state.preview?.serial ?: state.actionSerial, state.idleStyle,
                             state.feeling, state.reactionId, speechLevel, onRigError)

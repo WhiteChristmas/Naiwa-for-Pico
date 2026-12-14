@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.example.picospatialdemo.pa7f3c912.ui.voice.Event
 import com.example.picospatialdemo.pa7f3c912.ui.voice.IdleStyle
+import com.example.picospatialdemo.pa7f3c912.ui.voice.Headwear
 import com.example.picospatialdemo.pa7f3c912.ui.voice.PetMove
 import com.example.picospatialdemo.pa7f3c912.ui.voice.VoiceUiState
 import com.pico.spatial.ui.design.*
@@ -101,6 +102,27 @@ internal fun MotionPanel(state: VoiceUiState, send: (Event) -> Unit, modifier: M
                         modifier = Modifier.weight(1f), color = colors.labelSecondary)
                     ToggleButton(checked = state.breakReminders, size = ToggleButtonDefaults.Small,
                         onCheckedChange = { send(Event.BreakReminders(it)) }) { Text("25 分钟休息提醒") }
+                }
+            }
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val outfit = state.outfit
+                    ToggleButton(checked = outfit.studio, size = ToggleButtonDefaults.Small,
+                        onCheckedChange = { send(Event.ChangeOutfit(outfit.copy(studio = it))) }) {
+                        Text("迷你工作室")
+                    }
+                    Spacer(Modifier.weight(1f))
+                    val size = SegmentControlDefaults.Regular
+                    SegmentControl(modifier = Modifier.width(340.dp).height(size.height),
+                        cornerRadius = size.containerCornerRadius()) {
+                        for (piece in Headwear.entries) {
+                            SegmentItem(selected = outfit.headwear == piece,
+                                onClick = { send(Event.ChangeOutfit(outfit.copy(headwear = piece))) },
+                                title = { Text(piece.title) },
+                                contentPadding = size.itemContentPadding(), textStyle = size.textStyle())
+                        }
+                    }
                 }
             }
             groups.forEachIndexed { group, moves ->

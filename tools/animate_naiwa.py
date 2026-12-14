@@ -8,6 +8,7 @@ import json
 import struct
 
 import numpy as np
+from companion_props import props
 from naiwa_limbs import SHOULDER, arms, limbs, normals, torso
 
 ASSETS = Path(__file__).resolve().parents[1] / "app/src/main/assets"
@@ -76,6 +77,12 @@ def smooth(x, lo, hi):
     return t*t*(3-2*t)
 
 
+accessories = ("cap", "cans", "room")
+for accessory in accessories:
+    bone(accessory, "hips" if accessory == "room" else "head", 0, 0 if accessory == "room" else 4.7, 0)
+    nodes[index[accessory]]["scale"] = [.0001]*3
+
+
 def bind(mesh, prim):
     attr = prim["attributes"]
     xyz = positions(attr["POSITION"])
@@ -139,6 +146,10 @@ for side, sign in (("L",-1),("R",1)):
         prim = geometry(xyz, normals(xyz,faces), np.tile(color,(len(xyz),1)), faces)
         bind(part+"."+side, prim)
         prims.append(prim)
+for group, (xyz, faces, color) in props():
+    prim = geometry(xyz, normals(xyz, faces), np.tile(color, (len(xyz), 1)), faces)
+    bind(group + ".", prim)
+    prims.append(prim)
 inv = np.tile(np.eye(4), (len(nodes), 1, 1))
 inv[:, 3, :3] = -np.array(list(pivots.values()))
 g["skins"] = [dict(name="NaiwaRig", joints=list(range(len(nodes))), skeleton=0, inverseBindMatrices=add(inv,"MAT4"))]
@@ -374,6 +385,9 @@ def pose(name, t, seconds):
             if (leg, "rotation") not in tracks or np.allclose(tracks[leg, "rotation"], [0,0,0,1]):
                 lift = max(0., tracks[hip_key][1] - pivots["hips"][1])
                 assert np.allclose(tracks[key] + tracks[hip_key], pivots[leg] + [0, lift, 0], atol=1e-6), (name, t, leg)
+    # Room is a sibling of the torso under the hip root. Cancel all hip motion.
+    if hip_key in tracks:
+        track("room", "translation", -tracks[hip_key])
     track("jaw","scale",[1+.08*opening,1+4.4*opening,1])
     move("jaw", 0, -.012*opening, .014*opening)
     track("belly","scale",[1+.012*breath,1+.01*breath,1+.035*breath])
@@ -397,6 +411,8 @@ for name, duration in durations.items():
     for joint in index:
         for path, kind, default in (("rotation","VEC4",[0,0,0,1]),("translation","VEC3",nodes[index[joint]]["translation"]),
                                     ("scale","VEC3",[1,1,1])):
+            if joint in accessories and (joint != "room" or path != "translation"):
+                continue
             if path == "rotation" and joint.startswith(("hips","jaw","eye","pupil","belly")):
                 continue
             if path == "translation" and joint.startswith(("head","eye","foot","belly")):
@@ -426,6 +442,18 @@ for path, neutral, opened in (("translation", base, base + [0, -.012, .014]),
     mouth["channels"].append(dict(sampler=len(mouth["samplers"]), target=dict(node=jaw, path=path)))
     mouth["samplers"].append(dict(input=time_id, output=out, interpolation="LINEAR"))
 g["animations"].append(mouth)
+
+# Dedicated paused layer. Indices 0..2 choose the outfit, 3..5 add the room.
+decor = dict(name="decor", channels=[], samplers=[])
+time_id = add(list(range(7)), "SCALAR", bounds=True)
+for item, name in enumerate(accessories):
+    scales = []
+    for key in range(7):
+        enabled = 3 <= key < 6 if name == "room" else key % 3 == item + 1
+        scales.append([1. if enabled else .0001]*3)
+    decor["channels"].append(dict(sampler=item, target=dict(node=index[name], path="scale")))
+    decor["samplers"].append(dict(input=time_id, output=add(scales, "VEC3"), interpolation="STEP"))
+g["animations"].append(decor)
 
 
 def combine():
@@ -499,4 +527,4 @@ data.extend(bytes(-len(data)%4))
 result = struct.pack("<4sIIII", b"glTF", 2, 28+len(header)+len(data), len(header), 0x4E4F534A)
 # GLB has a 12-byte file header, followed by two 8-byte chunk headers.
 TARGET.write_bytes(result+header+struct.pack("<I4s",len(data),b"BIN\0")+data)
-print(f"{TARGET.name}: {len(index)} joints, {len(durations)} actions + jaw layer, {TARGET.stat().st_size} bytes")
+print(f"{TARGET.name}: {len(index)} joints, {len(durations)} actions + jaw and decor layers, {TARGET.stat().st_size} bytes")

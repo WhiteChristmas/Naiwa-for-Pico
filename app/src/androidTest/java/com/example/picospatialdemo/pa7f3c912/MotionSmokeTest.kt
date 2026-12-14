@@ -11,6 +11,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.example.picospatialdemo.pa7f3c912.platform.LaunchActivity
 import com.example.picospatialdemo.pa7f3c912.platform.SpatialApplication
 import com.example.picospatialdemo.pa7f3c912.ui.voice.Event
+import com.example.picospatialdemo.pa7f3c912.ui.voice.Headwear
+import com.example.picospatialdemo.pa7f3c912.ui.voice.Outfit
 import com.example.picospatialdemo.pa7f3c912.ui.voice.PetMove
 import org.junit.Assert.*
 import org.junit.Test
@@ -28,7 +30,7 @@ class MotionSmokeTest {
             val times = clip.getJSONArray("samplers").getJSONObject(0).getInt("input")
             clip.getString("name") to accessors.getJSONObject(times).getJSONArray("max").getDouble(0)
         }
-        assertEquals(PetMove.entries.map { it.name }.toSet() + setOf("idle", "jawLevel"), durations.keys)
+        assertEquals(PetMove.entries.map { it.name }.toSet() + setOf("idle", "jawLevel", "decor"), durations.keys)
         for (move in PetMove.entries) {
             assertEquals(move.name, move.ms.toDouble(), durations.getValue(move.name) * 1000, .1)
         }
@@ -41,9 +43,15 @@ class MotionSmokeTest {
         fun send(event: Event) = instrumentation.runOnMainSync { vm.onEvent(event) }
         app.startActivity(Intent(app, LaunchActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         Thread.sleep(5000)
+        val saved = vm.uiState.value.outfit
         try {
+            send(Event.ChangeOutfit(Outfit(Headwear.CAP, true)))
             send(Event.PlayMoves(listOf(PetMove.wave, PetMove.clap, PetMove.hug)))
-            Thread.sleep(5500)
+            Thread.sleep(2900)
+            assertEquals(4f, vm.uiState.value.outfit.frame)
+            send(Event.ChangeOutfit(Outfit(Headwear.PHONES, true)))
+            Thread.sleep(2600)
+            assertEquals(5f, vm.uiState.value.outfit.frame)
             assertEquals(PetMove.hug, vm.uiState.value.preview?.move)
             send(Event.StopMoves)
             assertNull(vm.uiState.value.preview)
@@ -80,6 +88,7 @@ class MotionSmokeTest {
                 assertTrue("Expected mouth to close between bursts", quietAfterSpeech)
             }
         } finally {
+            send(Event.ChangeOutfit(saved))
             send(Event.StopMoves)
             send(Event.DisconnectClicked)
         }
