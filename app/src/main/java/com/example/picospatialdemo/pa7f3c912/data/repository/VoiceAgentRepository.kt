@@ -18,6 +18,8 @@ interface VoiceAgentRepository {
 
     fun sendText(text: String)
 
+    fun requestConsole(id: String, mode: String, version: Long, cancel: Boolean): Boolean = false
+
     fun sendImage(question: String, jpeg: String): Boolean = false
 
     fun release()

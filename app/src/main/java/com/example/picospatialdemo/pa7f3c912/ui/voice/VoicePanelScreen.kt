@@ -42,6 +42,7 @@ import com.example.picospatialdemo.pa7f3c912.ui.voice.components.Glyph
 import com.example.picospatialdemo.pa7f3c912.ui.voice.components.TranscriptPanel
 import com.example.picospatialdemo.pa7f3c912.ui.voice.components.VoiceIcon
 import com.example.picospatialdemo.pa7f3c912.ui.voice.components.WorkspaceBar
+import com.example.picospatialdemo.pa7f3c912.ui.voice.components.ConsolePanel
 import com.example.picospatialdemo.pa7f3c912.ui.voice.components.MotionPanel
 import com.example.picospatialdemo.pa7f3c912.ui.voice.components.SpacePanel
 import com.pico.spatial.ui.design.PicoTheme
@@ -59,6 +60,7 @@ fun VoicePanelScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val preferences = remember(context) { context.getSharedPreferences("voice", Context.MODE_PRIVATE) }
     var tab by rememberSaveable { mutableStateOf(0) }
+    var consoleId by rememberSaveable { mutableStateOf("") }
 
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         viewModel.onEvent(Event.MicPermissionUpdated(it))
@@ -156,7 +158,10 @@ fun VoicePanelScreen(
                 onRequestMicPermission = { permissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
             )
         }
-        WorkspaceBar(state, tab, { tab = it }, dispatch)
+        WorkspaceBar(state, tab, {
+            if (it == 4) consoleId = ""
+            tab = it
+        }, dispatch)
         if (tab == 0 && state.taskNotice.isNotBlank()) {
             Text(
                 text = "${state.taskNotice}   ·   查看任务详情 ›",
@@ -165,7 +170,9 @@ fun VoicePanelScreen(
                 color = colors.interaction,
             )
         }
-        if (tab == 3) {
+        if (tab == 4) {
+            ConsolePanel(state, consoleId, { consoleId = it }, dispatch, Modifier.weight(1f))
+        } else if (tab == 3) {
             SpacePanel(state, Modifier.weight(1f)) { question, jpeg ->
                 viewModel.sendImage(question, jpeg, state.visionModel, state.serverAddress).also {
                     if (it) tab = 0
@@ -174,7 +181,10 @@ fun VoicePanelScreen(
         } else if (tab == 2) {
             MotionPanel(state, dispatch, Modifier.weight(1f))
         } else {
-            TranscriptPanel(state, tab == 1, dispatch, Modifier.weight(1f))
+            TranscriptPanel(state, tab == 1, dispatch, Modifier.weight(1f)) {
+                consoleId = it
+                tab = 4
+            }
             ControlBar(state) { event ->
                 if (event == Event.SendTextClicked && state.phase == ConnectionPhase.CONNECTED) tab = 0
                 dispatch(event)

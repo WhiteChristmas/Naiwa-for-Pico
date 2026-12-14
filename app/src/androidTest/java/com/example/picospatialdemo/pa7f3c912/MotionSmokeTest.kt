@@ -95,6 +95,23 @@ class MotionSmokeTest {
                 }
             }
             // Optional host fixture, reachable via adb reverse only.
+            if (InstrumentationRegistry.getArguments().getString("console") == "yes") {
+                send(Event.ServerAddressChanged("127.0.0.1:18766"))
+                send(Event.ConnectClicked)
+                runBlocking {
+                    withTimeout(12000) {
+                        val state = vm.uiState.first { s -> s.toolActivities.any { it.cli && it.summary.startsWith("[1s]") } }
+                        val id = state.toolActivities.last { it.cli }.callId
+                        for ((mode, expected) in listOf("console" to "中文测试", "stdout" to "aggregated_output",
+                            "stderr" to "fixture diagnostic")) {
+                            send(Event.ReadConsole(id, mode))
+                            vm.uiState.first { s -> s.console?.let { it.mode == mode && it.text.contains(expected) } == true }
+                        }
+                        send(Event.ReadConsole(id, "stderr", cancel = true))
+                        vm.uiState.first { s -> s.toolActivities.any { it.callId == id && it.status == "error" } }
+                    }
+                }
+            }
             if (InstrumentationRegistry.getArguments().getString("fixture") == "yes") {
                 send(Event.ServerAddressChanged("127.0.0.1:18765"))
                 send(Event.ConnectClicked)

@@ -153,6 +153,10 @@ class BridgeVoiceRepository(
         webSocket?.send(JSONObject().put("type", "image").put("question", question)
             .put("jpeg", jpeg).toString()) == true
 
+    override fun requestConsole(id: String, mode: String, version: Long, cancel: Boolean): Boolean =
+        webSocket?.send(JSONObject().put("type", if (cancel) "cli_cancel" else "cli_read")
+            .put("id", id).put("mode", mode).put("version", version).toString()) == true
+
     override fun sendText(text: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
@@ -202,6 +206,11 @@ class BridgeVoiceRepository(
                 }
             }
 
+            "cli" -> _events.tryEmit(VoiceBridgeEvent.CliPage(
+                json.optString("id"), json.optString("mode"), json.optLong("version", -2),
+                json.optString("text").takeLast(140_000),
+            ))
+
             "tool" -> {
                 recovery.observe(json.optString("name"), json.optString("id"), json.optString("status"))
                 _events.tryEmit(
@@ -210,6 +219,7 @@ class BridgeVoiceRepository(
                         status = json.optString("status"),
                         summary = json.optString("summary"),
                         callId = json.optString("id"),
+                        cli = json.optBoolean("cli"),
                     ),
                 )
             }

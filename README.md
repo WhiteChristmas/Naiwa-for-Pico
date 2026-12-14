@@ -24,7 +24,15 @@ The desktop shows recent transcripts and tasks in RAM, including Codex jobs that
 
 Open **Codex CLI** or click a Codex row in Tasks. The console follows the actual `codex exec --json` subprocess launched by this companion. It shows the delegated prompt, working directory, commands, command results, files, messages and process exit. An individual command can fail even when the CLI exits successfully. Use the session selector, expand button, filter, follow and copy controls, or switch to raw JSONL and stderr. Command output appears when Codex emits it, often at command completion.
 
-This is a read-only process monitor with a stop control. It cannot attach to unrelated shells. Raw output can contain private data. Keep it local and review it before sharing. The WebView holds up to 100 tasks, 20,000 lines or 32 Mi characters across sessions in memory, with an explicit notice when earlier output is removed. Restarting the app clears that history. No raw CLI feed is sent to the headset.
+This is a read-only process monitor with a stop control. It cannot attach to unrelated shells. Raw output can contain private data. Review it before sharing. The WebView holds up to 100 tasks, 20,000 lines or 32 Mi characters across sessions in memory, with an explicit notice when earlier output is removed. Restarting the app clears that history.
+
+### Headset CLI (4.1.1)
+
+Use the updated local Agent bridge and open **CLI** or **任务 → 查看 CLI** on the headset. The default view renders commands, output, file changes and exit codes. Switch to JSONL or stderr to request those streams. Only the selected view of that headset session's task is requested, over the existing unencrypted LAN connection. Use only a trusted private network. Pause following to inspect older lines. Stopping a task requires confirmation and does not undo file changes.
+
+The bridge keeps the most recent 128 Ki characters per view per job, retaining up to 30 finished jobs for ten minutes. A transient reconnect can resume in-flight jobs. The desktop launch configuration and delegated input are excluded from the VR launch event. CLI output itself may echo sensitive content. Older servers and Live mode provide summaries only.
+
+To test without calling a model, run `uv run --project bridge python bridge/console_fixture.py`, reverse TCP port 18766 on the emulator, and pass `-e console yes` to the MotionSmokeTest instrumentation command. The fixture accepts one local connection, simulates task output and checks the cancellation path.
 
 ## Setup & Run
 

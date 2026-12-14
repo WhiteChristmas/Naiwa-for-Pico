@@ -59,6 +59,27 @@ class VoiceViewModelTest {
     }
 
     @Test
+    fun consoleMatchesSelectedTaskAndModeAndRejectsStaleResponses() = runTest {
+        runCurrent()
+        fakeRepo.emit(VoiceBridgeEvent.Status(ConnectionPhase.CONNECTED, "ready"))
+        fakeRepo.emit(VoiceBridgeEvent.ToolUpdate("run_codex_task", "running", "working", "a", true))
+        runCurrent()
+        viewModel.onEvent(Event.ReadConsole("a", "stdout"))
+        fakeRepo.emit(VoiceBridgeEvent.CliPage("a", "stdout", 5, "new"))
+        fakeRepo.emit(VoiceBridgeEvent.CliPage("a", "stdout", 4, "stale"))
+        fakeRepo.emit(VoiceBridgeEvent.CliPage("b", "stdout", 6, "other"))
+        fakeRepo.emit(VoiceBridgeEvent.CliPage("a", "stderr", 7, "wrong stream"))
+        runCurrent()
+        assertEquals("new", viewModel.uiState.value.console?.text)
+        viewModel.onEvent(Event.ReadConsole("a", "stdout"))
+        assertEquals(5L, fakeRepo.version)
+        viewModel.onEvent(Event.ClearFeedClicked)
+        fakeRepo.emit(VoiceBridgeEvent.CliPage("a", "stdout", 8, "late"))
+        runCurrent()
+        assertNull(viewModel.uiState.value.console)
+    }
+
+    @Test
     fun connectWithoutMicPermissionAllowsTextAndLaterVoice() = runTest {
         viewModel.onEvent(Event.ConnectClicked)
         assertEquals(viewModel.uiState.value.serverAddress, fakeRepo.lastConnectedAddress)
@@ -510,6 +531,11 @@ private class FakeVoiceAgentRepository : VoiceAgentRepository {
     var lastConnectedAddress: String? = null
     var sentText: String? = null
     var images = 0
+    var version = -1L
+    override fun requestConsole(id: String, mode: String, version: Long, cancel: Boolean): Boolean {
+        this.version = version
+        return true
+    }
     override fun sendImage(question: String, jpeg: String): Boolean {
         images++
         return true

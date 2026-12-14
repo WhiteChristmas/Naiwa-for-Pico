@@ -27,7 +27,8 @@ import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
 
 @Composable
-fun TranscriptPanel(state: VoiceUiState, showTasks: Boolean, onEvent: (Event) -> Unit, modifier: Modifier = Modifier) {
+fun TranscriptPanel(state: VoiceUiState, showTasks: Boolean, onEvent: (Event) -> Unit, modifier: Modifier = Modifier,
+                    openConsole: (String) -> Unit) {
     val chatScroll = rememberLazyListState()
     val taskScroll = rememberLazyListState()
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -58,7 +59,7 @@ fun TranscriptPanel(state: VoiceUiState, showTasks: Boolean, onEvent: (Event) ->
                 state = taskScroll,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                items(state.toolActivities.asReversed(), key = { it.id }) { ToolCard(it) }
+                items(state.toolActivities.asReversed(), key = { it.id }) { ToolCard(it, openConsole) }
             }
             state.transcripts.isEmpty() -> Welcome(state) { onEvent(Event.DraftTextChanged(it)) }
             else -> LazyColumn(
@@ -154,7 +155,7 @@ private fun TranscriptBubble(message: TranscriptMessage, characterName: String) 
 }
 
 @Composable
-private fun ToolCard(tool: ToolActivity) {
+private fun ToolCard(tool: ToolActivity, openConsole: (String) -> Unit) {
     val colors = PicoTheme.colorScheme
     val (label, tint) = when (tool.status) {
         "running" -> "执行中" to colors.alert
@@ -179,6 +180,10 @@ private fun ToolCard(tool: ToolActivity) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, style = PicoTheme.typography.titleSmall, modifier = Modifier.weight(1f))
             Text(label, style = PicoTheme.typography.labelMedium, color = tint)
+            if (tool.name == "run_codex_task") {
+                Spacer(Modifier.width(12.dp))
+                Button(onClick = { openConsole(tool.callId) }, size = ButtonDefaults.Small) { Text("查看 CLI") }
+            }
         }
         if (tool.summary.isNotBlank()) {
             var expanded by rememberSaveable(tool.id) { mutableStateOf(false) }

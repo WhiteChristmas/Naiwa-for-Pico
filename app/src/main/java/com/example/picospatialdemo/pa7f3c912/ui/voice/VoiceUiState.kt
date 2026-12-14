@@ -4,6 +4,7 @@ import com.example.picospatialdemo.pa7f3c912.domain.model.ConnectionPhase
 import com.example.picospatialdemo.pa7f3c912.domain.model.PetMood
 import com.example.picospatialdemo.pa7f3c912.domain.model.ToolActivity
 import com.example.picospatialdemo.pa7f3c912.domain.model.TranscriptMessage
+import com.example.picospatialdemo.pa7f3c912.domain.model.VoiceBridgeEvent
 
 enum class Headwear(val title: String, val frame: Int) {
     NONE("原装", 0), CAP("绒帽", 1), PHONES("耳机", 2)
@@ -39,6 +40,7 @@ data class VoiceUiState(
     val isPanelOpen: Boolean = false,
     val transcripts: List<TranscriptMessage> = emptyList(),
     val taskNotice: String = "",
+    val console: VoiceBridgeEvent.CliPage? = null,
     val toolActivities: List<ToolActivity> = emptyList(),
 ) {
     val canPreview: Boolean get() = mood == PetMood.IDLE && !agentBusy
@@ -54,6 +56,8 @@ data class VoiceUiState(
 }
 
 sealed interface Event {
+    data class ReadConsole(val id: String, val mode: String, val cancel: Boolean = false) : Event
+    data object CloseConsole : Event
     data class ServerAddressChanged(val value: String) : Event
 
     data class MicPermissionUpdated(val granted: Boolean) : Event

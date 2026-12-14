@@ -1,8 +1,9 @@
 """In-process recovery of already started Codex tasks after transport loss."""
 import asyncio
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from uuid import uuid4
+from vr_console import Console
 
 from websockets.exceptions import ConnectionClosed
 
@@ -15,6 +16,8 @@ class Job:
     summary: str = "已提交给 Codex，等待进度…"
     status: str = "running"
     cancel_requested: bool = False
+    console: Console = field(default_factory=Console)
+    reader: object = None
 
 
 class CodexJobs:
@@ -26,9 +29,32 @@ class CodexJobs:
 
     def register(self, owner):
         job = Job(uuid4().hex, asyncio.current_task(), owner)
+        job.reader = owner.console_session
         self.active[job.key] = job
         job.task.add_done_callback(lambda _: self.finish(job))
         return job
+
+    def record(self, job, stream, line):
+        job.console.record(stream, line)
+        if self.cli:
+            self.cli(job.key, stream, line)
+
+    async def control(self, owner, data):
+        key = data.get("id")
+        mode = data.get("mode", "console")
+        if not isinstance(key, str) or mode not in ("console", "stdout", "stderr"):
+            return
+        job = self.active.get(key) or self.finished.get(key)
+        if not job or job.reader is not owner.console_session:
+            await owner.emit("cli", id=key, mode=mode, version=-2, text="记录已过期或不属于本次连接。")
+            return
+        if data["type"] == "cli_cancel":
+            if job.owner is owner and job.status == "running" and not job.cancel_requested:
+                job.cancel_requested = True
+                job.task.cancel()
+            return
+        if data.get("version") != job.console.version:
+            await owner.emit("cli", id=key, mode=mode, version=job.console.version, text=job.console.read(mode))
 
     def finish(self, job):
         self.active.pop(job.key, None)
@@ -61,7 +87,7 @@ class CodexJobs:
         if status != "running":
             owner.last_task = "Codex 任务已完成，结果在任务面板里。" if status == "done" else "Codex 任务执行失败，请查看任务面板。"
         try:
-            await owner.emit("tool", id=job.key, name="run_codex_task", status=status, summary=job.summary)
+            await owner.emit("tool", id=job.key, name="run_codex_task", status=status, summary=job.summary, cli=True)
             if status != "running" and not owner.listening and (not owner.turn or owner.turn.done()):
                 await owner.mood("working" if len(owner.tasks) > 1 else "idle")
         except (OSError, ConnectionClosed):
@@ -76,6 +102,7 @@ class CodexJobs:
                 await owner.emit("tool", id=key, name="run_codex_task", status="unknown",
                                  summary="未找到可恢复的任务，未重新执行。请核对电脑上的结果。")
                 continue
+            job.reader = owner.console_session
             if job.status == "running":
                 if job.owner is not None:
                     job.owner.tasks.discard(job.task)
@@ -85,7 +112,7 @@ class CodexJobs:
             else:
                 owner.last_task = {"done": "Codex 任务已完成，结果在任务面板里。",
                                    "error": "Codex 任务执行失败，请查看任务面板。"}.get(job.status, "任务结果未知。")
-            await owner.emit("tool", id=key, name="run_codex_task", status=job.status,
+            await owner.emit("tool", id=key, name="run_codex_task", status=job.status, cli=True,
                              summary="已恢复 · " + job.summary)
         if owner.tasks:
             await owner.mood("working")

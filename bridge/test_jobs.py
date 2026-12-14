@@ -17,7 +17,8 @@ class RecoveryTest(unittest.IsolatedAsyncioTestCase):
         self.finish = asyncio.Event()
         self.cancelled = asyncio.Event()
 
-        async def execute(name, args, root, on_progress):
+        async def execute(name, args, root, on_progress, on_cli):
+            on_cli("stderr", "diagnostic")
             self.started.set()
             try:
                 await self.finish.wait()
@@ -78,6 +79,51 @@ class RecoveryTest(unittest.IsolatedAsyncioTestCase):
         async with websockets.connect(self.url) as socket:
             await socket.send(start)
             self.assertIn("已恢复", (await self.tool(socket, "done"))["summary"])
+        self.execute.assert_awaited_once()
+
+    async def test_console_read_and_cancel_are_session_scoped(self):
+        async with websockets.connect(self.url + "/initial") as owner, websockets.connect(self.url) as other:
+            for socket in (owner, other):
+                await socket.send('{"type":"start"}')
+            key = (await self.tool(owner, "running"))["id"]
+            await self.started.wait()
+            read = json.dumps(dict(type="cli_read", id=key, mode="stderr"))
+            stop = json.dumps(dict(type="cli_cancel", id=key))
+
+            async def page(socket):
+                async with asyncio.timeout(2):
+                    async for raw in socket:
+                        event = json.loads(raw)
+                        if event["type"] == "cli":
+                            return event
+
+            await other.send(stop)
+            self.assertEqual(-2, (await page(other))["version"])
+            await other.send(read)
+            self.assertNotIn("diagnostic", (await page(other))["text"])
+            self.assertFalse(self.cancelled.is_set())
+            await owner.send(read)
+            self.assertEqual("diagnostic", (await page(owner))["text"])
+            await owner.send(stop)
+            self.assertIn("停止", (await self.tool(owner, "error"))["summary"])
+            self.assertTrue(self.cancelled.is_set())
+
+    async def test_finished_console_after_reconnect(self):
+        key = await self.detach()
+        self.finish.set()
+        async with asyncio.timeout(2):
+            while key not in self.jobs.finished:
+                await asyncio.sleep(.01)
+        async with websockets.connect(self.url) as socket:
+            await socket.send(json.dumps(dict(type="start", resume_tasks=[key])))
+            self.assertTrue((await self.tool(socket, "done"))["cli"])
+            await socket.send(json.dumps(dict(type="cli_read", id=key, mode="stderr")))
+            async with asyncio.timeout(2):
+                while True:
+                    data = json.loads(await socket.recv())
+                    if data["type"] == "cli":
+                        self.assertEqual("diagnostic", data["text"])
+                        break
         self.execute.assert_awaited_once()
 
     async def test_disconnect_then_finish_offline(self):

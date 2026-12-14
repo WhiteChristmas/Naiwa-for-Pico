@@ -51,6 +51,7 @@ class AgentSession:
         self.execute = execute
         self.history = deque(maxlen=12)
         self.jobs = jobs or CodexJobs()
+        self.console_session = object()
         self.tasks = set()
         self.last_task = None
         self.turn = None
@@ -130,8 +131,8 @@ class AgentSession:
         await self.mood("working")
         try:
             extra = {}
-            if job and self.jobs.cli:
-                extra["on_cli"] = lambda stream, line: self.jobs.cli(key, stream, line)
+            if job:
+                extra["on_cli"] = lambda stream, line: self.jobs.record(job, stream, line)
             result = await self.execute(name, args, self.workspace, on_progress=update, **extra)
         except asyncio.CancelledError:
             if not job or not job.cancel_requested:
@@ -337,6 +338,8 @@ class AgentSession:
                         await self.emit("transcript", role="system", text="当前仅支持本地指令。" + HELP)
                     if not self.endpoint:
                         await self.emit("transcript", role="system", text="语音识别不可用，暂时请用文字。")
+                elif kind in ("cli_read", "cli_cancel") and self.started:
+                    await self.jobs.control(self, data)
                 elif kind == "stop":
                     stopped = True
                     break

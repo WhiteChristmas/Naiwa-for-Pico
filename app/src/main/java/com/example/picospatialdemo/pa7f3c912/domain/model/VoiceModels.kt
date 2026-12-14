@@ -31,6 +31,7 @@ data class ToolActivity(
     val status: String,
     val summary: String,
     val callId: String = "",
+    val cli: Boolean = false,
 )
 
 enum class PetMood {
@@ -57,5 +58,8 @@ sealed interface VoiceBridgeEvent {
         val status: String,
         val summary: String,
         val callId: String = "",
+        val cli: Boolean = false,
     ) : VoiceBridgeEvent
+
+    data class CliPage(val callId: String, val mode: String, val version: Long = -1, val text: String = "") : VoiceBridgeEvent
 }

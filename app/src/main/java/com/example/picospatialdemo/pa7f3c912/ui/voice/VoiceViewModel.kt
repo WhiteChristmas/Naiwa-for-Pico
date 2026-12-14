@@ -203,10 +203,23 @@ class VoiceViewModel(
                 }
             }
 
+            Event.CloseConsole -> _uiState.update { it.copy(console = null) }
+            is Event.ReadConsole -> {
+                val state = _uiState.value
+                val task = state.toolActivities.find { it.callId == event.id && it.cli && it.name == "run_codex_task" }
+                if (state.phase != ConnectionPhase.CONNECTED || task == null ||
+                    (event.cancel && task.status != "running")) return
+                val page = state.console?.takeIf { it.callId == event.id && it.mode == event.mode }
+                    ?: VoiceBridgeEvent.CliPage(event.id, event.mode)
+                _uiState.update { it.copy(console = page) }
+                if (!repository.requestConsole(event.id, event.mode, page.version, event.cancel)) {
+                    _uiState.update { it.copy(console = page.copy(version = -2, text = "请求失败，请检查电脑连接。")) }
+                }
+            }
             Event.ClearFeedClicked -> {
                 feel(Feeling.CALM)
                 _uiState.update {
-                    it.copy(transcripts = emptyList(), toolActivities = emptyList(), taskNotice = "", liveSubtitle = "")
+                    it.copy(transcripts = emptyList(), toolActivities = emptyList(), taskNotice = "", liveSubtitle = "", console = null)
                 }
             }
         }
@@ -251,6 +264,7 @@ class VoiceViewModel(
                         phase = if (retry) ConnectionPhase.CONNECTING else event.phase,
                         statusDetail = if (retry) "正在重连电脑（$attempts/3）" else event.detail.ifBlank { it.statusDetail },
                         visionModel = if (lost) "" else it.visionModel,
+                        console = if (lost) null else it.console,
                         localAgent = !lost && it.localAgent,
                         audioInput = lost || it.audioInput,
                         mood = if (event.agentBusy) PetMood.THINKING else PetMood.IDLE,
@@ -262,7 +276,7 @@ class VoiceViewModel(
                             event.phase == ConnectionPhase.ERROR
                         ) {
                             it.toolActivities.map { tool ->
-                                if (tool.status == "running") tool.copy(status = "unknown") else tool
+                                tool.copy(cli = false, status = if (tool.status == "running") "unknown" else tool.status)
                             }
                         } else it.toolActivities,
                     )
@@ -309,6 +323,11 @@ class VoiceViewModel(
                 }
             }
 
+            is VoiceBridgeEvent.CliPage -> _uiState.update { state ->
+                val page = state.console
+                if (page?.callId == event.callId && page.mode == event.mode &&
+                    (event.version == -2L || event.version >= page.version)) state.copy(console = event) else state
+            }
             is VoiceBridgeEvent.ToolUpdate -> {
                 if (event.name == "run_codex_task") {
                     val duplicate = event.callId.isNotBlank() && _uiState.value.toolActivities.any {
@@ -332,6 +351,7 @@ class VoiceViewModel(
                                 name = event.name,
                                 status = event.status,
                                 summary = event.summary,
+                                cli = event.cli,
                             )
                         }
                     } else {
@@ -341,13 +361,16 @@ class VoiceViewModel(
                             status = event.status,
                             summary = event.summary,
                             callId = event.callId,
+                            cli = event.cli,
                         )
                         (state.toolActivities + entry).takeLast(30)
                     }
                     val label = if (event.name == "run_codex_task") "Codex" else "电脑任务"
                     val elapsed = Regex("""^\[\d+(?:\.\d+)?s]""").find(event.summary)?.value.orEmpty()
+                    val step = event.summary.lineSequence().drop(1).firstOrNull()
+                        ?.substringBefore(" · ")?.takeIf { it in setOf("执行中", "正在修改", "已修改", "命令结束", "整理答复") }
                     val notice = when (event.status) {
-                        "running" -> "$label 正在执行 $elapsed".trim()
+                        "running" -> "$label ${step ?: "正在执行"} $elapsed".trim()
                         "done" -> "$label 已完成 $elapsed".trim()
                         "error" -> "$label 执行失败，请查看任务详情"
                         else -> ""
